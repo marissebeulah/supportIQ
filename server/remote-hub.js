@@ -11,6 +11,8 @@ const MAX_QUEUED_EVENTS = 500;
 const frames = new Map();
 const queues = new Map();
 const waiters = new Map();
+const frameWaiters = new Map();
+const pointers = new Map();
 
 export function setFrame(sessionId, buffer, meta = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_FRAME_BYTES) {
@@ -23,7 +25,43 @@ export function setFrame(sessionId, buffer, meta = {}) {
     sequence: Number(meta.sequence) || 0,
     at: new Date().toISOString(),
   });
+  // Wake any browser long-poll waiting to draw the next frame.
+  const pending = frameWaiters.get(sessionId);
+  if (pending) {
+    frameWaiters.delete(sessionId);
+    for (const finish of pending) finish();
+  }
   return true;
+}
+
+/**
+ * Waits until the agent uploads a newer frame or the timeout elapses, so the
+ * browser can draw the screen the moment it arrives instead of polling on a
+ * fixed timer (which added a full frame interval of latency).
+ */
+export function waitForFrame(sessionId, timeoutMs = 500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const entries = frameWaiters.get(sessionId);
+      if (entries) {
+        entries.delete(finish);
+        if (entries.size === 0) frameWaiters.delete(sessionId);
+      }
+      resolve();
+    };
+
+    const entries = frameWaiters.get(sessionId) ?? new Set();
+    entries.add(finish);
+    frameWaiters.set(sessionId, entries);
+    timer = setTimeout(finish, Math.max(0, timeoutMs));
+    if (timer.unref) timer.unref();
+  });
 }
 
 export function getFrame(sessionId) {
@@ -54,9 +92,33 @@ export function takeInput(sessionId) {
   return queue;
 }
 
+/** Latest normalised pointer position for one controlling technician. */
+export function setPointer(sessionId, userId, x, y) {
+  pointers.set(`${sessionId}:${userId}`, { x, y, at: Date.now() });
+}
+
+export function getPointers(sessionId) {
+  const prefix = `${sessionId}:`;
+  const result = [];
+  for (const [key, pointer] of pointers) {
+    if (!key.startsWith(prefix)) continue;
+    result.push({ userId: Number(key.slice(prefix.length)), ...pointer });
+  }
+  return result;
+}
+
 export function clearSession(sessionId) {
   frames.delete(sessionId);
   queues.delete(sessionId);
+  const prefix = `${sessionId}:`;
+  for (const key of [...pointers.keys()]) {
+    if (key.startsWith(prefix)) pointers.delete(key);
+  }
+  const pending = frameWaiters.get(sessionId);
+  if (pending) {
+    frameWaiters.delete(sessionId);
+    for (const finish of pending) finish();
+  }
 }
 
 /** Resolves every long-poll held for this user (a new invite or input arrived). */
@@ -94,5 +156,11 @@ export function waitForUser(userId, timeoutMs) {
 }
 
 export function hubStats() {
-  return { frames: frames.size, queues: queues.size, waiters: waiters.size };
+  return {
+    frames: frames.size,
+    queues: queues.size,
+    waiters: waiters.size,
+    frameWaiters: frameWaiters.size,
+    pointers: pointers.size,
+  };
 }

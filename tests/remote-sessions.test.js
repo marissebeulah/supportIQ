@@ -4,6 +4,7 @@ import test from "node:test";
 import remoteRouter from "../server/routes/remote.routes.js";
 import agentRouter from "../server/routes/agent.routes.js";
 import { db, nowIso } from "../server/db.js";
+import { addClient, removeClient } from "../server/realtime.js";
 
 function runRoute({ router = remoteRouter, url, method, user, headers = {}, params = {}, body = {} }) {
   return new Promise((resolve) => {
@@ -231,8 +232,44 @@ test("native agent: pairing, consent, live frames, input, and stop", async () =>
   });
   assert.equal(frame.status, 200);
   assert.equal(frame.headers["Content-Type"], "image/jpeg");
+  assert.equal(frame.headers["X-Frame-Sequence"], "7");
   assert.equal(frame.rawBody.length, jpeg.length);
   assert.ok(frame.rawBody.equals(jpeg));
+
+  // A frame request held for the next sequence returns as soon as the agent
+  // uploads a newer frame, so the browser never waits out a polling interval.
+  const held = runRoute({
+    url: `/remote-sessions/${sessionId}/frame?after=7&wait=800`,
+    method: "GET",
+    user: agent,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const nextJpeg = Buffer.alloc(256, 0x2a);
+  const nextPosted = await runRoute({
+    router: agentRouter,
+    url: `/sessions/${sessionId}/frame`,
+    method: "POST",
+    headers: {
+      ...agentHeaders(token),
+      "x-frame-width": "1280",
+      "x-frame-height": "720",
+      "x-frame-sequence": "8",
+    },
+    body: nextJpeg,
+  });
+  assert.equal(nextPosted.status, 204);
+  const heldFrame = await held;
+  assert.equal(heldFrame.status, 200);
+  assert.equal(heldFrame.headers["X-Frame-Sequence"], "8");
+  assert.ok(heldFrame.rawBody.equals(nextJpeg));
+
+  // A held request gives up instead of hanging when the screen doesn't change.
+  const idleFrame = await runRoute({
+    url: `/remote-sessions/${sessionId}/frame?after=8&wait=40`,
+    method: "GET",
+    user: agent,
+  });
+  assert.equal(idleFrame.status, 204);
 
   // Someone outside the session can't read it.
   const outsider = userByRole("customer", customer.id);
@@ -243,7 +280,10 @@ test("native agent: pairing, consent, live frames, input, and stop", async () =>
   });
   assert.equal(forbiddenFrame.status, 403);
 
-  // Technician input is queued until the agent polls for it.
+  // Technician input is queued until the agent polls for it, and the pointer
+  // position is broadcast so other viewers can label that technician's cursor.
+  const liveEvents = [];
+  const liveClient = addClient(agent, { write: (chunk) => liveEvents.push(String(chunk)) });
   const input = await runRoute({
     url: `/remote-sessions/${sessionId}/input`,
     method: "POST",
@@ -260,6 +300,24 @@ test("native agent: pairing, consent, live frames, input, and stop", async () =>
   });
   assert.equal(input.status, 202);
   assert.equal(input.body.queued, 5);
+  removeClient(liveClient);
+  const pointerEvent = liveEvents
+    .map((chunk) => {
+      try {
+        return JSON.parse(chunk.replace(/^data: /, ""));
+      } catch {
+        return null;
+      }
+    })
+    .find((event) => event && event.type === "remote:pointer");
+  assert.ok(pointerEvent, "the controlling technician's pointer should be broadcast");
+  assert.equal(pointerEvent.sessionId, sessionId);
+  assert.equal(pointerEvent.pointer.userId, agent.id);
+  assert.equal(pointerEvent.pointer.name, agent.name);
+  assert.deepEqual(
+    { x: pointerEvent.pointer.x, y: pointerEvent.pointer.y },
+    { x: 0.5, y: 0.25 },
+  );
 
   const otherControl = await runRoute({
     url: `/remote-sessions/${sessionId}/input`,
@@ -642,6 +700,40 @@ test("unattended access: customer opt-in, password connect, and limits", async (
     body: { ticketId, deviceId: limited.device.id, password },
   });
   assert.equal(locked.status, 429);
+});
+
+test("pairing the same computer again reuses its entry instead of adding duplicates", async (t) => {
+  const customer = userByRole("customer");
+  const name = "Re-pair PC";
+
+  t.after(() => {
+    db.prepare("DELETE FROM agent_devices WHERE user_id = ? AND name = ?").run(customer.id, name);
+  });
+
+  const first = await pairDevice(customer, name);
+  const second = await pairDevice(customer, name);
+
+  assert.equal(second.device.id, first.device.id);
+  const rows = db
+    .prepare("SELECT * FROM agent_devices WHERE user_id = ? AND name = ? AND revoked_at IS NULL")
+    .all(customer.id, name);
+  assert.equal(rows.length, 1);
+
+  // The computer keeps working with its new token; the old one is retired.
+  const polled = await runRoute({
+    router: agentRouter,
+    url: "/poll?wait=0",
+    method: "GET",
+    headers: agentHeaders(second.token),
+  });
+  assert.equal(polled.status, 200, JSON.stringify(polled.body));
+  const stale = await runRoute({
+    router: agentRouter,
+    url: "/poll?wait=0",
+    method: "GET",
+    headers: agentHeaders(first.token),
+  });
+  assert.equal(stale.status, 401);
 });
 
 test("unattended access: IT saves the connect-anytime password on a request", async (t) => {

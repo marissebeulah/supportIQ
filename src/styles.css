@@ -7706,7 +7706,8 @@ img {
 }
 
 /* Instant local pointer. The agent also composites the real cursor into each
-   frame, but that is only as fresh as the last frame and needs a new build. */
+   frame, but that is only as fresh as the last frame and needs a new build.
+   Each technician's pointer carries their first name in their own colour. */
 .remote-cursor {
   position: absolute;
   left: 0;
@@ -7718,10 +7719,30 @@ img {
   z-index: 4;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
   will-change: transform;
+  transition: opacity 140ms ease-out;
 }
 
 .remote-cursor svg {
   display: block;
+}
+
+.remote-cursor.is-peer {
+  z-index: 5;
+}
+
+.remote-cursor-name {
+  position: absolute;
+  left: 13px;
+  top: 19px;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: var(--cursor-color);
+  color: #06110f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 .remote-screen-empty {
@@ -8266,13 +8287,6 @@ img {
 /* ==========================================================================
    Ticket printing, recordings & call/remote recording notices
    ========================================================================== */
-
-.ticket-head-print {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
 
 .ticket-print {
   color: #111;

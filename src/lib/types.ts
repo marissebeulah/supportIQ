@@ -650,6 +650,8 @@ export interface RealtimeEvent {
   call?: CallRecord;
   sessionId?: number;
   remoteSession?: RemoteSession;
+  /** Live pointer of a technician controlling a remote session. */
+  pointer?: { userId: number; name: string; x: number; y: number };
   recording?: Recording;
   fromUserId?: number;
   signalType?: "offer" | "answer" | "ice" | "state";

@@ -15,7 +15,9 @@ namespace SupportIQ
     internal sealed class AgentForm : Form
     {
         private const int MaxFrameWidth = 1600;
-        private const int FrameIntervalMs = 110;
+        // ~15 fps. The old 110 ms interval capped the relay at 9 fps, which
+        // read as input lag rather than a low frame rate.
+        private const int FrameIntervalMs = 66;
 
         private readonly AppConfig _config;
         private readonly string _pendingServer;

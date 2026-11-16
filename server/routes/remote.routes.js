@@ -3,7 +3,7 @@ import { hashPassword, requireAuth, verifyPassword } from "../auth.js";
 import { db, nowIso } from "../db.js";
 import { publish } from "../realtime.js";
 import { canAccessTicket } from "../serialize.js";
-import { getFrame, notifyUser, queueInput } from "../remote-hub.js";
+import { getFrame, notifyUser, queueInput, setPointer, waitForFrame } from "../remote-hub.js";
 import {
   ACTIVE_TTL_MS,
   OPEN_STATUSES,
@@ -434,17 +434,36 @@ router.get("/remote-sessions/:id/status", (req, res) => {
   if (!session) return;
   return res.json({ remoteSession: serializeSession(getSessionRow(session.id)) });
 });
-/** Latest JPEG frame from the agent. Only participants can read it. */
-router.get("/remote-sessions/:id/frame", (req, res) => {
+/**
+ * Latest JPEG frame from the agent. Only participants can read it.
+ *
+ * Browsers pass `after=<sequence>` so the request is held until the agent has
+ * a newer frame, which keeps the picture in step with the agent instead of
+ * adding a polling interval of latency to every frame.
+ */
+router.get("/remote-sessions/:id/frame", async (req, res) => {
   const session = loadSession(req, res);
   if (!session) return;
   if (!canViewScreen(session, req.user) || session.status !== "active") {
     return res.status(204).end();
   }
-  const frame = getFrame(session.id);
+  let frame = getFrame(session.id);
   if (!frame) return res.status(204).end();
+
+  const after = Number(req.query.after);
+  const waitMs = Math.min(1500, Math.max(0, Number(req.query.wait) || 0));
+  if (Number.isFinite(after) && waitMs > 0 && frame.sequence === after) {
+    await waitForFrame(session.id, waitMs);
+    if (res.writableEnded) return;
+    frame = getFrame(session.id);
+    if (!frame) return res.status(204).end();
+    // The agent stopped sending new frames, so let the browser retry shortly.
+    if (frame.sequence === after) return res.status(204).end();
+  }
+
   res.setHeader("Content-Type", "image/jpeg");
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("X-Frame-Sequence", String(frame.sequence));
   res.setHeader("Content-Length", String(frame.buffer.length));
   return res.end(frame.buffer);
 });
@@ -462,6 +481,24 @@ router.post("/remote-sessions/:id/input", (req, res) => {
   const events = sanitizeInputEvents(req.body?.events);
   if (events.length === 0) return fail(res, 400, "No valid input events were sent.");
   queueInput(session.id, events);
+
+  // Share the pointer position of each controlling technician so the other
+  // participants can see where that technician is aiming, labelled by name.
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event.t !== "m") continue;
+    setPointer(session.id, req.user.id, event.x, event.y);
+    publish(
+      "remote:pointer",
+      {
+        sessionId: session.id,
+        pointer: { userId: req.user.id, name: req.user.name, x: event.x, y: event.y },
+      },
+      audience(session),
+    );
+    break;
+  }
+
   notifyUser(session.customer_id);
   return res.status(202).json({ queued: events.length });
 });

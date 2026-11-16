@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -27,7 +27,7 @@ import {
 import { api, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useRealtime } from "../lib/hooks";
-import { formatSpan, relativeTime } from "../lib/format";
+import { firstName, formatSpan, relativeTime } from "../lib/format";
 import { recordingMimeType, uploadRecording } from "../lib/recordings";
 import type {
   AgentServerInfo,
@@ -40,8 +40,16 @@ import { Button, Card, ErrorNote } from "./ui";
 import { useToast } from "./toast";
 
 const OPEN_STATUSES = ["requested", "ready", "active"];
-const LIVE_VIEWER_INTERVAL_MS = 110;
-const INPUT_FLUSH_MS = 35;
+/** How long the browser holds a frame request open for the agent's next frame. */
+const FRAME_WAIT_MS = 550;
+/** Back-off when the agent has no newer frame yet (screen unchanged or asleep). */
+const FRAME_RETRY_MS = 160;
+const INPUT_FLUSH_MS = 16;
+/** A technician's cursor fades out after this long without movement. */
+const CURSOR_IDLE_MS = 8000;
+const CURSOR_COLOR_PRIMARY = "#22d3ee";
+const CURSOR_COLOR_DUAL = "#f59e0b";
+const CURSOR_COLOR_OTHER = "#a78bfa";
 const OPEN_STATUS_POLL_MS = 5000;
 const IDLE_STATUS_POLL_MS = 15000;
 
@@ -68,6 +76,17 @@ type ActiveRemoteRecorder = {
 
 function isOpen(session: RemoteSession | null): boolean {
   return Boolean(session && OPEN_STATUSES.includes(session.status));
+}
+
+/** Each technician gets a fixed colour so both viewers label cursors the same. */
+function technicianCursorColor(session: RemoteSession, userId: number): string {
+  if (session.dualTechnician?.id === userId) return CURSOR_COLOR_DUAL;
+  if (session.requestedBy.id === userId) return CURSOR_COLOR_PRIMARY;
+  return CURSOR_COLOR_OTHER;
+}
+
+function cursorStyle(color: string): CSSProperties {
+  return { "--cursor-color": color } as CSSProperties;
 }
 
 /** mm:ss (or h:mm:ss) for the live REC timer. */
@@ -220,7 +239,8 @@ export function RemoteSupportPanel({
   );
 
   const realtimeStatus = useRealtime((event) => {
-    if (!event.type.startsWith("remote:")) return;
+    // Pointer moves arrive many times a second and carry no session changes.
+    if (!event.type.startsWith("remote:") || event.type === "remote:pointer") return;
     history.reload();
     if (event.type === "remote:requested" && isCustomer) {
       const requester = event.remoteSession?.requestedBy.name ?? "IT support";
@@ -1256,8 +1276,13 @@ function RemoteViewer({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const cursorRef = useRef<HTMLDivElement | null>(null);
+  const peerCursorRefs = useRef(new Map<number, HTMLDivElement>());
+  const peerPointsRef = useRef(new Map<number, { x: number; y: number }>());
+  const peerHideTimers = useRef(new Map<number, number>());
+  const localPointRef = useRef<{ x: number; y: number } | null>(null);
   const pendingRef = useRef<InputEvent[]>([]);
   const flushTimerRef = useRef<number | null>(null);
+  const inputInflightRef = useRef(false);
   const lastFrameRef = useRef(0);
   const framesRef = useRef(0);
   const recordingCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1275,6 +1300,7 @@ function RemoteViewer({
   const [recording, setRecording] = useState(false);
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [recordElapsed, setRecordElapsed] = useState(0);
+  const [peerCursors, setPeerCursors] = useState<{ userId: number; name: string }[]>([]);
   const { user } = useAuth();
   const { toast } = useToast();
 
@@ -1463,12 +1489,64 @@ function RemoteViewer({
   }, [session.recordingStartedAt]);
 
   useRealtime((event) => {
-    if (event.type !== "remote:recording" || event.sessionId !== session.id) return;
-    // The customer (or an admin) stopped the recording from their side.
-    if (!event.remoteSession?.recordingBy && recordingRef.current) {
-      void finishRemoteRecording(true);
+    if (event.sessionId !== session.id) return;
+
+    if (event.type === "remote:pointer" && event.pointer) {
+      const pointer = event.pointer;
+      // Your own pointer is drawn instantly by the local mouse handler.
+      if (pointer.userId === user?.id) return;
+      peerPointsRef.current.set(pointer.userId, { x: pointer.x, y: pointer.y });
+      setPeerCursors((current) =>
+        current.some((peer) => peer.userId === pointer.userId)
+          ? current
+          : [...current, { userId: pointer.userId, name: pointer.name }],
+      );
+      positionPeerCursor(pointer.userId);
+      const timers = peerHideTimers.current;
+      const existing = timers.get(pointer.userId);
+      if (existing) window.clearTimeout(existing);
+      timers.set(
+        pointer.userId,
+        window.setTimeout(() => hidePeerCursor(pointer.userId), CURSOR_IDLE_MS),
+      );
+      return;
+    }
+
+    if (event.type === "remote:recording") {
+      // The customer (or an admin) stopped the recording from their side.
+      if (!event.remoteSession?.recordingBy && recordingRef.current) {
+        void finishRemoteRecording(true);
+      }
     }
   }, Boolean(user));
+
+  // Place cursors that arrived before their DOM node existed.
+  useEffect(() => {
+    for (const peer of peerCursors) positionPeerCursor(peer.userId);
+  }, [peerCursors]);
+
+  // Resizing or going fullscreen moves the screen inside the viewer, so the
+  // shared pointer overlays have to be measured again.
+  useEffect(() => {
+    const relocate = () => {
+      for (const userId of peerPointsRef.current.keys()) positionPeerCursor(userId);
+      const point = localPointRef.current;
+      if (point) placePointCursor(point.x, point.y);
+    };
+    window.addEventListener("resize", relocate);
+    document.addEventListener("fullscreenchange", relocate);
+    return () => {
+      window.removeEventListener("resize", relocate);
+      document.removeEventListener("fullscreenchange", relocate);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of peerHideTimers.current.values()) window.clearTimeout(timer);
+      peerHideTimers.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!recordingRef.current) return;
@@ -1494,15 +1572,23 @@ function RemoteViewer({
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
+    let after: number | null = null;
 
     const tick = async () => {
       if (cancelled) return;
+      let retryDelay = 0;
       try {
-        const response = await fetch(`/api/remote-sessions/${session.id}/frame`, {
-          credentials: "same-origin",
-          cache: "no-store",
-        });
+        // Hold the request until the agent has a newer frame, then draw it at
+        // once. This removes the polling gap that made the screen feel behind.
+        const query = new URLSearchParams();
+        if (after !== null) query.set("after", String(after));
+        query.set("wait", String(FRAME_WAIT_MS));
+        const response = await fetch(
+          `/api/remote-sessions/${session.id}/frame?${query.toString()}`,
+          { credentials: "same-origin", cache: "no-store" },
+        );
         if (response.status === 200) {
+          const sequence = Number(response.headers.get("X-Frame-Sequence")) || 0;
           const blob = await response.blob();
           const bitmap = await createImageBitmap(blob);
           const canvas = canvasRef.current;
@@ -1517,16 +1603,24 @@ function RemoteViewer({
             paintRecordingFrame();
             lastFrameRef.current = Date.now();
             framesRef.current += 1;
-            setStatus("live");
+            setStatus((current) => (current === "live" ? current : "live"));
           }
           bitmap.close();
+          after = sequence > 0 ? sequence : null;
+        } else if (response.status === 204) {
+          // No new frame yet: retry, but not in a hot loop.
+          retryDelay = FRAME_RETRY_MS;
         } else if (response.status === 401 || response.status === 403) {
           setStatus("stalled");
+          retryDelay = FRAME_RETRY_MS;
+        } else {
+          retryDelay = FRAME_RETRY_MS;
         }
       } catch {
         if (!cancelled) setStatus("stalled");
+        retryDelay = 500;
       }
-      if (!cancelled) timer = window.setTimeout(tick, LIVE_VIEWER_INTERVAL_MS);
+      if (!cancelled) timer = window.setTimeout(tick, retryDelay);
     };
 
     void tick();
@@ -1581,46 +1675,67 @@ function RemoteViewer({
     };
   }, [session.id]);
 
-  function flushInput() {
+  function scheduleFlush(delay = INPUT_FLUSH_MS) {
+    if (flushTimerRef.current !== null) return;
+    flushTimerRef.current = window.setTimeout(() => void flushInput(), delay);
+  }
+
+  async function flushInput() {
     flushTimerRef.current = null;
+    // Only one request at a time: piling them up made the agent work through
+    // stale moves long after the technician had stopped moving.
+    if (inputInflightRef.current) return;
     const events = pendingRef.current;
-    pendingRef.current = [];
     if (events.length === 0) return;
-    void fetch(`/api/remote-sessions/${session.id}/input`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ events }),
-    })
-      .then(async (response) => {
-        if (response.ok) {
-          setInputError(null);
-          return;
-        }
-        if (response.status === 409) {
-          setInputError("The session ended. Ask for a new session to keep controlling this PC.");
-          return;
-        }
-        let message = response.status === 403
-          ? `Only ${session.requestedBy.name} can control this session.`
-          : "Input couldn't reach the customer's PC.";
-        try {
-          const payload = (await response.json()) as { error?: string };
-          if (payload?.error) message = payload.error;
-        } catch {
-          // Keep the status-based message when the body isn't JSON.
-        }
-        setInputError(message);
-      })
-      .catch(() => setInputError("Input couldn't reach the customer's PC."));
+    pendingRef.current = [];
+    inputInflightRef.current = true;
+    try {
+      const response = await fetch(`/api/remote-sessions/${session.id}/input`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ events }),
+      });
+      if (response.ok) {
+        setInputError(null);
+        return;
+      }
+      if (response.status === 409) {
+        setInputError("The session ended. Ask for a new session to keep controlling this PC.");
+        return;
+      }
+      let message = response.status === 403
+        ? `Only ${session.requestedBy.name} can control this session.`
+        : "Input couldn't reach the customer's PC.";
+      try {
+        const payload = (await response.json()) as { error?: string };
+        if (payload?.error) message = payload.error;
+      } catch {
+        // Keep the status-based message when the body isn't JSON.
+      }
+      setInputError(message);
+    } catch {
+      setInputError("Input couldn't reach the customer's PC.");
+    } finally {
+      inputInflightRef.current = false;
+      if (pendingRef.current.length > 0) scheduleFlush();
+    }
   }
 
   function enqueue(event: InputEvent) {
     if (!canControl) return;
-    pendingRef.current.push(event);
-    if (flushTimerRef.current === null) {
-      flushTimerRef.current = window.setTimeout(flushInput, INPUT_FLUSH_MS);
+    const pending = pendingRef.current;
+    if (event.t === "m") {
+      // Keep only the newest position between other events, so fast moves never
+      // queue a backlog of already-stale pointer positions.
+      const last = pending[pending.length - 1];
+      if (last && last.t === "m") pending[pending.length - 1] = event;
+      else pending.push(event);
+    } else {
+      pending.push(event);
     }
+    if (pending.length > 64) pending.splice(0, pending.length - 64);
+    scheduleFlush();
   }
 
   /* Pointer --------------------------------------------------------------- */
@@ -1642,16 +1757,62 @@ function RemoteViewer({
     return { x, y };
   }
 
-  function placeCursor(clientX: number, clientY: number) {
-    const node = cursorRef.current;
+  /** Where a normalised (0–1) screen point lands inside the letterboxed view. */
+  function pointerOffset(x: number, y: number) {
+    const canvas = canvasRef.current;
     const wrap = wrapRef.current;
-    if (!node || !wrap) return;
-    const rect = wrap.getBoundingClientRect();
-    node.style.transform = `translate(${clientX - rect.left}px, ${clientY - rect.top}px)`;
+    if (!canvas || !wrap || canvas.width === 0 || canvas.height === 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    const aspect = canvas.width / canvas.height;
+    let width = rect.width;
+    let height = rect.height;
+    if (rect.width / rect.height > aspect) width = rect.height * aspect;
+    else height = rect.width / aspect;
+    const left = rect.left + (rect.width - width) / 2;
+    const top = rect.top + (rect.height - height) / 2;
+    const wrapRect = wrap.getBoundingClientRect();
+    return { left: left - wrapRect.left + x * width, top: top - wrapRect.top + y * height };
+  }
+
+  /** Moves the local cursor to a normalised screen point. */
+  function placePointCursor(x: number, y: number) {
+    const node = cursorRef.current;
+    if (!node) return;
+    const offset = pointerOffset(x, y);
+    if (!offset) return;
+    node.style.transform = `translate(${offset.left}px, ${offset.top}px)`;
     node.style.opacity = "1";
   }
 
+  function placeCursor(clientX: number, clientY: number) {
+    const point = contentPoint(clientX, clientY);
+    if (!point) {
+      hideCursor();
+      return;
+    }
+    localPointRef.current = point;
+    placePointCursor(point.x, point.y);
+  }
+
+  /** Draws another technician's pointer (both can control the same screen). */
+  function positionPeerCursor(userId: number) {
+    const node = peerCursorRefs.current.get(userId);
+    const point = peerPointsRef.current.get(userId);
+    if (!node || !point) return;
+    const offset = pointerOffset(point.x, point.y);
+    if (!offset) return;
+    node.style.transform = `translate(${offset.left}px, ${offset.top}px)`;
+    node.style.opacity = "1";
+  }
+
+  function hidePeerCursor(userId: number) {
+    const node = peerCursorRefs.current.get(userId);
+    if (node) node.style.opacity = "0";
+  }
+
   function hideCursor() {
+    localPointRef.current = null;
     if (cursorRef.current) cursorRef.current.style.opacity = "0";
   }
 
@@ -1837,18 +1998,47 @@ function RemoteViewer({
       >
         <canvas ref={canvasRef} width={1280} height={720} />
         {canControl ? (
-          <div ref={cursorRef} className="remote-cursor" aria-hidden="true">
+          <div
+            ref={cursorRef}
+            className="remote-cursor"
+            style={cursorStyle(technicianCursorColor(session, user?.id ?? session.requestedBy.id))}
+            aria-hidden="true"
+          >
             <svg width="16" height="24" viewBox="0 0 16 24" fill="none">
               <path
                 d="M1 1L14.2 12.1L8.1 13.2L11.3 20.5L8.9 21.6L5.7 14.2L1 18.6V1Z"
-                fill="#fff"
-                stroke="#111"
+                fill="var(--cursor-color)"
+                stroke="#0b1513"
                 strokeWidth="1.2"
                 strokeLinejoin="round"
               />
             </svg>
+            <span className="remote-cursor-name">{firstName(user?.name ?? "You")}</span>
           </div>
         ) : null}
+        {peerCursors.map((peer) => (
+          <div
+            key={peer.userId}
+            ref={(node) => {
+              if (node) peerCursorRefs.current.set(peer.userId, node);
+              else peerCursorRefs.current.delete(peer.userId);
+            }}
+            className="remote-cursor is-peer"
+            style={cursorStyle(technicianCursorColor(session, peer.userId))}
+            aria-hidden="true"
+          >
+            <svg width="16" height="24" viewBox="0 0 16 24" fill="none">
+              <path
+                d="M1 1L14.2 12.1L8.1 13.2L11.3 20.5L8.9 21.6L5.7 14.2L1 18.6V1Z"
+                fill="var(--cursor-color)"
+                stroke="#0b1513"
+                strokeWidth="1.2"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="remote-cursor-name">{firstName(peer.name)}</span>
+          </div>
+        ))}
         {status !== "live" ? (
           <div className="remote-screen-empty">
             <LoaderCircle size={22} className="spin" />
