@@ -446,21 +446,6 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
           ) : null}
         </p>
         <CallActions ticket={ticket} />
-        <div className="ticket-head-print">
-          <Button
-            size="sm"
-            variant="secondary"
-            className="no-print"
-            onClick={() => window.print()}
-            title={
-              isStaff
-                ? "Print or save this request and its activity as a PDF"
-                : "Print or save this request as a PDF"
-            }
-          >
-            <Printer size={14} /> Print
-          </Button>
-        </div>
       </header>
 
       <div className="detail" style={{ marginTop: 16 }}>
@@ -1234,10 +1219,27 @@ function Thread({
   dismissingId?: number | null;
 }) {
   const { user } = useAuth();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Follow the newest reply, unless the reader has scrolled up to read history.
+  const stickToBottom = useRef(true);
+  const lastMessageId = ticket.messages[ticket.messages.length - 1]?.id;
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !stickToBottom.current) return;
+    element.scrollTop = element.scrollHeight;
+  }, [lastMessageId]);
 
   return (
     <>
-      <div className="thread">
+      <div
+        className="thread"
+        ref={scrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+        }}
+      >
         {ticket.messages.length === 0 ? (
           <p className="small muted" style={{ padding: "20px 0", textAlign: "center" }}>
             No messages yet.
@@ -1260,7 +1262,11 @@ function Thread({
         ticket={ticket}
         cannedReplies={cannedReplies}
         canInternal={ticket.permissions.canSetInternal}
-        onSend={onSend}
+        onSend={(body, internal, attachmentIds) => {
+          // Sending a reply always brings the new message into view.
+          stickToBottom.current = true;
+          return onSend(body, internal, attachmentIds);
+        }}
       />
     </>
   );
