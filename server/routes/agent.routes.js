@@ -176,14 +176,35 @@ router.post(
         db.exec("ROLLBACK");
         return fail(res, 400, "That code was already used. Generate a new one.");
       }
-      const info = db
+      // Pairing the same computer again refreshes its existing entry instead of
+      // adding another row, and retires any duplicates left by earlier pairings.
+      const existing = db
         .prepare(
-          `INSERT INTO agent_devices
-            (user_id, name, platform, agent_version, token_hash, created_at, last_seen_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `SELECT * FROM agent_devices
+           WHERE user_id = ? AND revoked_at IS NULL AND platform = ? AND name = ? COLLATE NOCASE
+           ORDER BY id DESC`,
         )
-        .run(user.id, name, platform, version, hashSecret(token), now, now);
-      deviceId = Number(info.lastInsertRowid);
+        .all(user.id, platform, name);
+      if (existing.length > 0) {
+        deviceId = existing[0].id;
+        db.prepare(
+          `UPDATE agent_devices
+           SET token_hash = ?, agent_version = COALESCE(?, agent_version), last_seen_at = ?
+           WHERE id = ?`,
+        ).run(hashSecret(token), version, now, deviceId);
+        for (const duplicate of existing.slice(1)) {
+          db.prepare("UPDATE agent_devices SET revoked_at = ? WHERE id = ?").run(now, duplicate.id);
+        }
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO agent_devices
+              (user_id, name, platform, agent_version, token_hash, created_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(user.id, name, platform, version, hashSecret(token), now, now);
+        deviceId = Number(info.lastInsertRowid);
+      }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");

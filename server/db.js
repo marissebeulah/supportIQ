@@ -488,6 +488,20 @@ for (const [column, def] of [
   }
 }
 
+// Pairing the same computer used to add a new row every time, which buried the
+// paired-computers list in duplicates of one machine name. Keep only the newest
+// pairing per customer, machine name, and platform.
+db.exec(`
+UPDATE agent_devices
+SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE revoked_at IS NULL
+  AND id NOT IN (
+    SELECT MAX(id) FROM agent_devices
+    WHERE revoked_at IS NULL
+    GROUP BY user_id, lower(name), platform
+  );
+`);
+
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_tickets_product ON tickets(product_id);
 CREATE INDEX IF NOT EXISTS idx_bot_conversations_product ON bot_conversations(product_id);
