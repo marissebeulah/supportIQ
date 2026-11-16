@@ -383,6 +383,50 @@ router.post("/remote-sessions/:id/privacy", (req, res) => {
   return res.json({ remoteSession: payload });
 });
 
+/**
+ * Starts or stops a screen recording of the remote session. Only a technician
+ * who can control the session may start one; the customer can stop it at any
+ * time, and both sides see a live notice from the shared recording state.
+ */
+router.post("/remote-sessions/:id/recording", (req, res) => {
+  const session = loadSession(req, res);
+  if (!session) return;
+
+  const enabled = req.body?.enabled === true;
+  if (enabled) {
+    if (!canControl(session, req.user)) {
+      return fail(res, 403, "Only the controlling technician can record this session.");
+    }
+    if (session.status !== "active") {
+      return fail(res, 409, "Start the remote session before recording it.");
+    }
+    if (session.recording_by && session.recording_by !== req.user.id) {
+      return fail(res, 409, "This session is already being recorded.");
+    }
+    if (!session.recording_by) {
+      db.prepare(
+        "UPDATE remote_sessions SET recording_by = ?, recording_started_at = ? WHERE id = ? AND status = 'active'",
+      ).run(req.user.id, nowIso(), session.id);
+    }
+  } else {
+    // The customer, either technician, or an admin can stop a recording.
+    db.prepare(
+      "UPDATE remote_sessions SET recording_by = NULL, recording_started_at = NULL WHERE id = ?",
+    ).run(session.id);
+  }
+
+  const row = getSessionRow(session.id);
+  const payload = serializeSession(row);
+  notifyUser(row.customer_id);
+  notifyUser(row.requested_by);
+  publish(
+    "remote:recording",
+    { sessionId: row.id, remoteSession: payload, reason: enabled ? "started" : "stopped" },
+    audience(row),
+  );
+  return res.json({ remoteSession: payload });
+});
+
 /** Lightweight state poll used by the browser while a session is open. */
 router.get("/remote-sessions/:id/status", (req, res) => {
   expireStaleSessions();
@@ -390,7 +434,6 @@ router.get("/remote-sessions/:id/status", (req, res) => {
   if (!session) return;
   return res.json({ remoteSession: serializeSession(getSessionRow(session.id)) });
 });
-
 /** Latest JPEG frame from the agent. Only participants can read it. */
 router.get("/remote-sessions/:id/frame", (req, res) => {
   const session = loadSession(req, res);

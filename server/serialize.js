@@ -227,6 +227,9 @@ const activityTypesForCustomer = new Set([
   "product",
   "flagged_message",
   "dismissed_flag",
+  // Recordings are started with a live notice, so the customer can see that a
+  // recording was saved to their request.
+  "recording",
 ]);
 
 export function getTicketDetail(ticketId, viewer) {
@@ -535,6 +538,8 @@ export function activityLabel(event) {
       return `Message flagged: ${event.to_value ?? "off-platform contact attempt"}`;
     case "dismissed_flag":
       return "Message flag reviewed and dismissed";
+    case "recording":
+      return event.note || "Recording saved to this request";
     default:
       return event.note || "Request updated";
   }

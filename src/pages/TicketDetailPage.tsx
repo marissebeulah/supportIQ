@@ -7,10 +7,13 @@ import {
   CircleCheck,
   CircleX,
   Clock3,
+  Download,
   FileText,
   Lock,
   MessageSquare,
+  Monitor,
   Paperclip,
+  Printer,
   Send,
   Sparkles,
   Star,
@@ -49,6 +52,7 @@ import type {
   CannedReply,
   MessageRole,
   Priority,
+  Recording,
   Status,
   TicketDetail,
   TicketDetailResponse,
@@ -396,7 +400,7 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
   const canResolve = ticket.permissions.canChangeStatus && ticket.status !== "resolved" && ticket.status !== "closed";
 
   return (
-    <div>
+    <div className="ticket-page">
       <button type="button" className="back-link" onClick={() => navigate(BACK_TO[portal])}>
         <ArrowLeft size={14} /> {portal === "customer" ? "Back to my requests" : portal === "it" ? "Back to queue" : "Back to all requests"}
       </button>
@@ -442,6 +446,21 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
           ) : null}
         </p>
         <CallActions ticket={ticket} />
+        <div className="ticket-head-print">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="no-print"
+            onClick={() => window.print()}
+            title={
+              isStaff
+                ? "Print or save this request and its activity as a PDF"
+                : "Print or save this request as a PDF"
+            }
+          >
+            <Printer size={14} /> Print
+          </Button>
+        </div>
       </header>
 
       <div className="detail" style={{ marginTop: 16 }}>
@@ -812,6 +831,7 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
 
         <aside className="detail-rail">
           <CallHistoryCard ticket={ticket} />
+          <RecordingsCard ticket={ticket} />
 
           {portal === "customer" ? (
             <Card>
@@ -998,7 +1018,21 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
               </Card>
 
               <Card>
-                <CardHead title="Activity" description="Status, assignment, and resolution history." />
+                <CardHead
+                  title="Activity"
+                  description="Status, assignment, and resolution history."
+                  action={
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="no-print"
+                      onClick={() => window.print()}
+                      title="Print the request activity record"
+                    >
+                      <Printer size={13} /> Print
+                    </Button>
+                  }
+                />
                 <div className="card-body" style={{ paddingTop: 10, paddingBottom: 10 }}>
                   {ticket.activity.length ? (
                     <div className="timeline">
@@ -1176,6 +1210,8 @@ export default function TicketDetailPage({ portal }: { portal: PortalKey }) {
           </p>
         ) : null}
       </Modal>
+
+      <TicketPrintDoc ticket={ticket} isStaff={isStaff} />
     </div>
   );
 }
@@ -1552,6 +1588,201 @@ function CallHistoryCard({ ticket }: { ticket: TicketDetail }) {
         )}
       </div>
     </Card>
+  );
+}
+
+/* -------------------------------------------------------------- Recordings */
+
+function RecordingsCard({ ticket }: { ticket: TicketDetail }) {
+  const history = useApi<{ recordings: Recording[] }>(
+    () => api.get<{ recordings: Recording[] }>(`/api/recordings/ticket/${ticket.id}`),
+    [ticket.id],
+  );
+  useRealtime(
+    (event) => {
+      if (event.type === "recording:saved" && event.ticketId === ticket.id) history.reload();
+    },
+    true,
+  );
+  const recordings = history.data?.recordings ?? [];
+
+  return (
+    <Card>
+      <CardHead
+        title="Recordings"
+        description="Call and remote-session recordings saved to this request."
+      />
+      <div className="card-body" style={{ paddingTop: 10, paddingBottom: 10 }}>
+        {history.loading && !history.data ? (
+          <p className="small muted">Loading recordings…</p>
+        ) : history.error ? (
+          <p className="small muted">{history.error}</p>
+        ) : recordings.length === 0 ? (
+          <p className="small muted">
+            No recordings yet. Use <b>Record</b> during a call or remote session.
+          </p>
+        ) : (
+          <ul className="recording-list">
+            {recordings.map((recording) => (
+              <li className="recording-item" key={recording.id}>
+                <span className="recording-icon">
+                  {recording.kind === "call" ? <Video size={14} /> : <Monitor size={14} />}
+                </span>
+                <div className="recording-main">
+                  <span className="recording-title">
+                    {recording.kind === "call" ? "Call recording" : "Remote session recording"}
+                  </span>
+                  <span className="recording-meta">
+                    {recording.recordedBy.name}
+                    {recording.durationSeconds != null
+                      ? ` · ${formatCallDuration(recording.durationSeconds)}`
+                      : ""}{" "}
+                    · {relativeTime(recording.createdAt)}
+                  </span>
+                  <video className="recording-video" controls preload="metadata" src={recording.url} />
+                  <a
+                    className="recording-download"
+                    href={recording.url}
+                    download={recording.filename}
+                  >
+                    <Download size={12} /> Download · {fileSize(recording.size)}
+                  </a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/* --------------------------------------------------------------- Print view */
+
+function TicketPrintDoc({ ticket, isStaff }: { ticket: TicketDetail; isStaff: boolean }) {
+  const printedAt = new Date().toISOString();
+
+  return (
+    <article className="ticket-print print-only">
+      <header className="print-head">
+        <div>
+          <p className="print-brand">SupportIQ</p>
+          <h1>
+            {ticket.ref} · {ticket.subject}
+          </h1>
+          <p className="print-sub">Request activity record</p>
+        </div>
+        <div className="print-meta">
+          <span>Printed {formatDateTime(printedAt)}</span>
+          <span>
+            {STATUS_META[ticket.status].label} · {ticket.priority}
+          </span>
+        </div>
+      </header>
+
+      <dl className="print-facts">
+        <div>
+          <dt>Customer</dt>
+          <dd>
+            {ticket.customer.name}
+            {ticket.customer.company ? ` · ${ticket.customer.company}` : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Category</dt>
+          <dd>{ticket.category}</dd>
+        </div>
+        <div>
+          <dt>Agent</dt>
+          <dd>{ticket.assignee?.name ?? "Not assigned"}</dd>
+        </div>
+        <div>
+          <dt>Opened</dt>
+          <dd>{formatDateTime(ticket.createdAt)}</dd>
+        </div>
+        <div>
+          <dt>Product</dt>
+          <dd>{ticket.product?.name ?? "Not specified"}</dd>
+        </div>
+        <div>
+          <dt>Channel</dt>
+          <dd>{ticket.channel === "assistant" ? "Support assistant" : "Customer portal"}</dd>
+        </div>
+        {ticket.resolvedAt ? (
+          <div>
+            <dt>Resolved</dt>
+            <dd>{formatDateTime(ticket.resolvedAt)}</dd>
+          </div>
+        ) : null}
+        {ticket.rating !== null ? (
+          <div>
+            <dt>Rating</dt>
+            <dd>{ticket.rating}/5</dd>
+          </div>
+        ) : null}
+      </dl>
+
+      <section className="print-section">
+        <h2>Request</h2>
+        <p className="print-description">{ticket.description}</p>
+        {ticket.resolutionSummary ? (
+          <p className="print-description">
+            <strong>Resolution summary: </strong>
+            {ticket.resolutionSummary}
+          </p>
+        ) : null}
+      </section>
+
+      {isStaff ? (
+        <section className="print-section">
+          <h2>Activity</h2>
+          {ticket.activity.length ? (
+            <ol className="print-activity">
+              {[...ticket.activity].reverse().map((event) => (
+                <li key={event.id}>
+                  <span className="print-when">{formatDateTime(event.createdAt)}</span>
+                  <span className="print-what">
+                    {event.label}
+                    {event.actorName ? <em> — {event.actorName}</em> : null}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="print-description">No activity recorded yet.</p>
+          )}
+        </section>
+      ) : null}
+
+      <section className="print-section">
+        <h2>Conversation</h2>
+        {ticket.messages.length ? (
+          <ol className="print-messages">
+            {ticket.messages.map((message) => (
+              <li key={message.id} className={message.isInternal ? "is-internal" : ""}>
+                <p className="print-message-head">
+                  <strong>{message.sender?.name ?? ROLE_TAG[message.senderRole] ?? "Support"}</strong>
+                  <span>{formatDateTime(message.createdAt)}</span>
+                  {message.isInternal ? <span className="print-internal">Internal note</span> : null}
+                </p>
+                <p className="print-message-body">{message.body || "(attachment only)"}</p>
+                {message.attachments.length ? (
+                  <p className="print-attachments">
+                    Attachments: {message.attachments.map((attachment) => attachment.filename).join(", ")}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="print-description">No messages yet.</p>
+        )}
+      </section>
+
+      <footer className="print-foot">
+        Generated by SupportIQ · {ticket.ref} · {formatDateTime(printedAt)}
+      </footer>
+    </article>
   );
 }
 

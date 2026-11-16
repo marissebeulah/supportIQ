@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   Activity,
   Check,
+  Circle,
   CircleDot,
   Copy,
   Download,
@@ -17,6 +18,7 @@ import {
   Monitor,
   RefreshCw,
   ShieldCheck,
+  Square,
   TriangleAlert,
   Unplug,
   UserCheck,
@@ -26,6 +28,7 @@ import { api, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useRealtime } from "../lib/hooks";
 import { formatSpan, relativeTime } from "../lib/format";
+import { recordingMimeType, uploadRecording } from "../lib/recordings";
 import type {
   AgentServerInfo,
   RemoteAgentDevice,
@@ -55,8 +58,26 @@ type InputEvent =
   | { t: "w"; d: number }
   | { t: "kd" | "ku"; k: string; c?: string };
 
+type ActiveRemoteRecorder = {
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  canvas: HTMLCanvasElement;
+  startedAt: number;
+  stopped: Promise<Blob>;
+};
+
 function isOpen(session: RemoteSession | null): boolean {
   return Boolean(session && OPEN_STATUSES.includes(session.status));
+}
+
+/** mm:ss (or h:mm:ss) for the live REC timer. */
+function formatClock(totalSeconds: number): string {
+  const total = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const minuteLabel = hours ? String(minutes).padStart(2, "0") : String(minutes);
+  return `${hours ? `${hours}:` : ""}${minuteLabel}:${String(seconds).padStart(2, "0")}`;
 }
 
 function expiryLabel(session: RemoteSession): string {
@@ -160,7 +181,8 @@ function CoHelperMenu({
 /**
  * Ticket-scoped remote support driven by the SupportIQ Windows agent. IT asks
  * for access, the customer approves in a visible agent window, and screen
- * frames plus mouse/keyboard events flow through this app. Nothing is stored.
+ * frames plus mouse/keyboard events flow through this app. Frames and input are
+ * transient; only an explicitly started recording is saved to the request.
  */
 export function RemoteSupportPanel({
   ticket,
@@ -247,6 +269,7 @@ export function RemoteSupportPanel({
   const [generating, setGenerating] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [revokingId, setRevokingId] = useState<number | null>(null);
+  const [recordingStopping, setRecordingStopping] = useState(false);
 
   async function requestRemote() {
     setRequesting(true);
@@ -292,6 +315,19 @@ export function RemoteSupportPanel({
       toast(errorMessage(error), "error");
     } finally {
       setEnding(false);
+    }
+  }
+
+  async function stopSessionRecording(session: RemoteSession) {
+    setRecordingStopping(true);
+    try {
+      await api.post(`/api/remote-sessions/${session.id}/recording`, { enabled: false });
+      toast("Recording stopped.", "info");
+      history.reload();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setRecordingStopping(false);
     }
   }
 
@@ -477,7 +513,8 @@ export function RemoteSupportPanel({
               {relativeTime(open.startedAt ?? open.approvedAt)}.
             </p>
             <p className="remote-last">
-              Every action happens live. Nothing is recorded or saved by SupportIQ.
+              Every action happens live. If IT records this session, you'll see a REC notice and
+              can stop the recording at any time.
             </p>
             {open.startedWith === "password" ? (
               <p className="remote-last">
@@ -485,10 +522,27 @@ export function RemoteSupportPanel({
               </p>
             ) : null}
           </div>
+          {open.recordingBy ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void stopSessionRecording(open)}
+              loading={recordingStopping}
+            >
+              <Square size={13} /> Stop recording
+            </Button>
+          ) : null}
           <Button size="sm" variant="danger" onClick={() => void endSession(open)} loading={ending}>
             <Unplug size={14} /> Stop sharing
           </Button>
         </div>
+        {open.recordingBy ? (
+          <p className="remote-recording-alert" role="status">
+            <span className="remote-recording-dot" />
+            {open.recordingBy.name} is recording this session. The recording is saved to this
+            request.
+          </p>
+        ) : null}
         <p className="remote-note">
           <TriangleAlert size={13} />
           Stop here or use the red bar on your screen. Both disconnect immediately.
@@ -1206,6 +1260,11 @@ function RemoteViewer({
   const flushTimerRef = useRef<number | null>(null);
   const lastFrameRef = useRef(0);
   const framesRef = useRef(0);
+  const recordingCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const recorderRef = useRef<ActiveRemoteRecorder | null>(null);
+  const recordingRef = useRef(false);
+  const recordingBusyRef = useRef(false);
+  const recordingStartedAtRef = useRef(0);
   const [status, setStatus] = useState<"waiting" | "live" | "stalled">("waiting");
   const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null);
   const [fps, setFps] = useState(0);
@@ -1213,6 +1272,10 @@ function RemoteViewer({
   const [inputError, setInputError] = useState<string | null>(null);
   const [privacyMode, setPrivacyMode] = useState(session.privacyMode);
   const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [recordElapsed, setRecordElapsed] = useState(0);
+  const { user } = useAuth();
   const { toast } = useToast();
 
   // Follow server truth so a toggle from another admin tab stays in sync.
@@ -1243,6 +1306,190 @@ function RemoteViewer({
     }
   }
 
+  /* Recording ------------------------------------------------------------- */
+  function paintRecordingFrame() {
+    const live = canvasRef.current;
+    const target = recordingCanvasRef.current;
+    if (!live || !target || !live.width || !live.height) return;
+    const context = target.getContext("2d");
+    if (!context) return;
+    context.fillStyle = "#0b1513";
+    context.fillRect(0, 0, target.width, target.height);
+    const scale = Math.min(target.width / live.width, target.height / live.height);
+    const width = live.width * scale;
+    const height = live.height * scale;
+    context.drawImage(
+      live,
+      (target.width - width) / 2,
+      (target.height - height) / 2,
+      width,
+      height,
+    );
+  }
+
+  async function finishRemoteRecording(upload = true) {
+    const active = recorderRef.current;
+    if (!active) return;
+    recorderRef.current = null;
+    recordingRef.current = false;
+    setRecording(false);
+    const durationSeconds = (Date.now() - active.startedAt) / 1000;
+    try {
+      if (active.recorder.state !== "inactive") active.recorder.stop();
+    } catch {
+      // The recorder may already be stopped by the browser.
+    }
+    const blob = await active.stopped.catch(() => new Blob());
+    active.stream.getTracks().forEach((track) => track.stop());
+    if (recordingCanvasRef.current === active.canvas) recordingCanvasRef.current = null;
+    if (!upload || blob.size === 0) return;
+    try {
+      await uploadRecording(blob, {
+        ticketId: session.ticketId,
+        kind: "remote",
+        remoteSessionId: session.id,
+        durationSeconds,
+      });
+      toast("Remote session recording saved to this request.");
+    } catch {
+      toast(
+        "The session recording couldn't be uploaded, so SupportIQ downloaded it to this device instead.",
+        "error",
+      );
+    }
+  }
+
+  async function startRemoteRecording() {
+    if (!canControl || recordingRef.current || recordingBusyRef.current) return;
+    const live = canvasRef.current;
+    if (typeof MediaRecorder === "undefined" || !live) {
+      setInputError("This browser can't record the remote screen.");
+      return;
+    }
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
+    setInputError(null);
+    let serverEnabled = false;
+    let capture: MediaStream | null = null;
+    try {
+      await api.post(`/api/remote-sessions/${session.id}/recording`, { enabled: true });
+      serverEnabled = true;
+      onSessionChange?.();
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 1280;
+      canvas.height = 720;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("This browser can't prepare the recording canvas.");
+      context.fillStyle = "#0b1513";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      if (live.width && live.height) {
+        const scale = Math.min(canvas.width / live.width, canvas.height / live.height);
+        const width = live.width * scale;
+        const height = live.height * scale;
+        context.drawImage(live, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+      }
+
+      const stream = canvas.captureStream(10);
+      capture = stream;
+      const mimeType = recordingMimeType(false);
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      const stopped = new Promise<Blob>((resolve) => {
+        recorder.onstop = () =>
+          resolve(new Blob(chunks, { type: recorder.mimeType || "video/webm" }));
+      });
+      recorder.start(1000);
+
+      recordingCanvasRef.current = canvas;
+      recorderRef.current = {
+        recorder,
+        stream,
+        canvas,
+        startedAt: Date.now(),
+        stopped,
+      };
+      recordingStartedAtRef.current = Date.now();
+      recordingRef.current = true;
+      setRecording(true);
+      toast(
+        `Recording started — ${session.customer.name} can see a REC notice and stop it at any time.${
+          privacyMode ? " The privacy screen is on, so this recording includes the desktop they can't see." : ""
+        }`,
+        "info",
+      );
+    } catch (error) {
+      capture?.getTracks().forEach((track) => track.stop());
+      if (serverEnabled) {
+        void api
+          .post(`/api/remote-sessions/${session.id}/recording`, { enabled: false })
+          .catch(() => undefined);
+      }
+      toast(errorMessage(error), "error");
+    } finally {
+      recordingBusyRef.current = false;
+      setRecordingBusy(false);
+    }
+  }
+
+  async function stopRemoteRecording() {
+    if (!recordingRef.current || recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
+    try {
+      await api
+        .post(`/api/remote-sessions/${session.id}/recording`, { enabled: false })
+        .catch(() => undefined);
+      await finishRemoteRecording(true);
+    } finally {
+      recordingBusyRef.current = false;
+      setRecordingBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!session.recordingStartedAt) {
+      setRecordElapsed(0);
+      return;
+    }
+    const start = new Date(session.recordingStartedAt).getTime();
+    const tick = () => setRecordElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [session.recordingStartedAt]);
+
+  useRealtime((event) => {
+    if (event.type !== "remote:recording" || event.sessionId !== session.id) return;
+    // The customer (or an admin) stopped the recording from their side.
+    if (!event.remoteSession?.recordingBy && recordingRef.current) {
+      void finishRemoteRecording(true);
+    }
+  }, Boolean(user));
+
+  useEffect(() => {
+    if (!recordingRef.current) return;
+    if (session.status !== "active") {
+      void finishRemoteRecording(true);
+      return;
+    }
+    const recorderId = session.recordingBy?.id ?? null;
+    if (recorderId === user?.id) return;
+    if (!recorderId && Date.now() - recordingStartedAtRef.current > 4000) {
+      void finishRemoteRecording(true);
+    }
+  }, [session.status, session.recordingBy?.id, user?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) void finishRemoteRecording(true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* Frames ---------------------------------------------------------------- */
   useEffect(() => {
     let cancelled = false;
@@ -1267,6 +1514,7 @@ function RemoteViewer({
             }
             const context = canvas.getContext("2d");
             if (context) context.drawImage(bitmap, 0, 0);
+            paintRecordingFrame();
             lastFrameRef.current = Date.now();
             framesRef.current += 1;
             setStatus("live");
@@ -1508,6 +1756,33 @@ function RemoteViewer({
           {fps > 0 ? ` · ~${fps} fps` : ""}
         </span>
         <span className="remote-viewer-spacer" />
+        {session.recordingBy ? (
+          <span className="remote-recording" role="status">
+            <span className="remote-recording-dot" />
+            REC {formatClock(recordElapsed)}
+          </span>
+        ) : null}
+        {canControl ? (
+          <button
+            className={`remote-icon-btn remote-record-btn ${recording ? "is-active" : ""}`.trim()}
+            onClick={() => void (recording ? stopRemoteRecording() : startRemoteRecording())}
+            disabled={recordingBusy}
+            aria-pressed={recording}
+            title={
+              recording
+                ? "Stop recording this remote session"
+                : "Record this remote session — the customer sees a REC notice"
+            }
+          >
+            {recordingBusy ? (
+              <LoaderCircle size={15} className="spin" />
+            ) : recording ? (
+              <Square size={14} />
+            ) : (
+              <Circle size={15} />
+            )}
+          </button>
+        ) : null}
         <CoHelperMenu session={session} agents={agents} onChange={onSessionChange} />
         <span className="remote-viewer-agent">
           <Monitor size={13} /> {session.agent?.name ?? session.customer.name}
@@ -1598,11 +1873,13 @@ function RemoteViewer({
       <div className="remote-viewer-foot">
         <span>
           <ShieldCheck size={13} />
-          {privacyMode
-            ? `Privacy screen is on. ${session.customer.name} sees a secure-session animation, while you keep seeing and controlling the real desktop.`
-            : canControl
-              ? `You are controlling ${session.customer.name}'s computer. This session is visible to them and can be stopped at any time.`
-              : `You are viewing ${session.customer.name}'s computer. ${session.requestedBy.name} controls the mouse and keyboard.`}
+          {session.recordingBy
+            ? `This session is being recorded by ${session.recordingBy.name}. ${session.customer.name} can stop the recording at any time.`
+            : privacyMode
+              ? `Privacy screen is on. ${session.customer.name} sees a secure-session animation, while you keep seeing and controlling the real desktop.`
+              : canControl
+                ? `You are controlling ${session.customer.name}'s computer. This session is visible to them and can be stopped at any time.`
+                : `You are viewing ${session.customer.name}'s computer. ${session.requestedBy.name} controls the mouse and keyboard.`}
         </span>
         {inputError ? <span className="error-text">{inputError}</span> : null}
       </div>

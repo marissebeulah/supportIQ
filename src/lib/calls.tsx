@@ -8,12 +8,14 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Circle,
   LoaderCircle,
   Mic,
   MicOff,
   Phone,
   PhoneIncoming,
   PhoneOff,
+  Square,
   SwitchCamera,
   Video,
   VideoOff,
@@ -22,7 +24,9 @@ import {
 import { api, errorMessage } from "./api";
 import { useAuth } from "./auth";
 import { useRealtime } from "./hooks";
+import { recordingMimeType, uploadRecording } from "./recordings";
 import type { CallKind, CallRecord, RealtimeEvent } from "./types";
+import { useToast } from "../components/toast";
 
 type CallPhase = "idle" | "incoming" | "outgoing" | "connecting" | "active" | "ended";
 type SignalType = "offer" | "answer" | "ice" | "state";
@@ -43,10 +47,14 @@ type CallContextValue = {
   error: string | null;
   note: string | null;
   callVersion: number;
+  recording: boolean;
+  recordingBusy: boolean;
   startCall: (ticketId: number, kind: CallKind) => Promise<void>;
   acceptCall: (shareVideo?: boolean) => Promise<void>;
   declineCall: () => Promise<void>;
   endCall: () => Promise<void>;
+  startRecording: () => Promise<void>;
+  stopRecording: () => Promise<void>;
   toggleMic: () => void;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
@@ -140,6 +148,42 @@ type AcquiredMedia = {
   cameraTrack: MediaStreamTrack | null;
   cameraError: string | null;
 };
+
+type ActiveCallRecorder = {
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  canvasStream: MediaStream;
+  audioContext: AudioContext | null;
+  videos: HTMLVideoElement[];
+  frame: number;
+  startedAt: number;
+  ticketId: number;
+  callId: number;
+  stopped: Promise<Blob>;
+};
+
+function drawContained(
+  context: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
+  const sourceWidth = video.videoWidth;
+  const sourceHeight = video.videoHeight;
+  if (!sourceWidth || !sourceHeight) return;
+  const scale = Math.min(width / sourceWidth, height / sourceHeight);
+  const drawWidth = sourceWidth * scale;
+  const drawHeight = sourceHeight * scale;
+  context.drawImage(
+    video,
+    x + (width - drawWidth) / 2,
+    y + (height - drawHeight) / 2,
+    drawWidth,
+    drawHeight,
+  );
+}
 
 function stopStream(stream: MediaStream | null): void {
   stream?.getTracks().forEach((track) => track.stop());
@@ -274,6 +318,7 @@ function formatDuration(totalSeconds: number): string {
 
 export function CallProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const { toast } = useToast();
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [call, setCall] = useState<CallRecord | null>(null);
   const [incoming, setIncoming] = useState<CallRecord | null>(null);
@@ -287,6 +332,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [callVersion, setCallVersion] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [recordingBusy, setRecordingBusy] = useState(false);
 
   const phaseRef = useRef<CallPhase>("idle");
   const callRef = useRef<CallRecord | null>(null);
@@ -305,6 +352,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const pendingSignalsRef = useRef<RealtimeEvent[]>([]);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const resetTimerRef = useRef<number | null>(null);
+  const recorderRef = useRef<ActiveCallRecorder | null>(null);
+  const recordingRef = useRef(false);
+  const recordingBusyRef = useRef(false);
 
   function setPhaseSafe(next: CallPhase) {
     phaseRef.current = next;
@@ -341,7 +391,229 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setLocalStream(preview);
   }
 
+  function createCallRecorder(current: CallRecord): ActiveCallRecorder {
+    if (typeof MediaRecorder === "undefined") {
+      throw new Error("This browser can't record calls.");
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 720;
+    const context = canvas.getContext("2d");
+    if (!context || typeof canvas.captureStream !== "function") {
+      throw new Error("This browser can't record the call video.");
+    }
+
+    const makeVideo = (stream: MediaStream | null) => {
+      const video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.srcObject = stream;
+      video.style.position = "fixed";
+      video.style.width = "1px";
+      video.style.height = "1px";
+      video.style.opacity = "0";
+      video.style.pointerEvents = "none";
+      video.style.left = "-10px";
+      video.style.top = "-10px";
+      document.body.appendChild(video);
+      void video.play().catch(() => undefined);
+      return video;
+    };
+
+    const remoteVideo = makeVideo(remoteStreamRef.current);
+    const localVideo = makeVideo(localStreamRef.current);
+
+    // Mix both sides of the conversation into one audio track. The recording
+    // sounds like the call rather than only one participant.
+    let audioContext: AudioContext | null = null;
+    let audioTracks: MediaStreamTrack[] = [];
+    try {
+      const AudioContextCtor = window.AudioContext;
+      audioContext = new AudioContextCtor();
+      void audioContext.resume().catch(() => undefined);
+      const destination = audioContext.createMediaStreamDestination();
+      for (const stream of [remoteStreamRef.current, audioStreamRef.current]) {
+        const tracks = stream?.getAudioTracks() ?? [];
+        if (!tracks.length) continue;
+        const source = audioContext.createMediaStreamSource(new MediaStream(tracks));
+        source.connect(destination);
+      }
+      audioTracks = destination.stream.getAudioTracks();
+    } catch {
+      // Keep the video recording if the browser blocks audio mixing.
+      audioContext = null;
+    }
+
+    const canvasStream = canvas.captureStream(12);
+    const stream = new MediaStream([
+      ...canvasStream.getVideoTracks(),
+      ...audioTracks,
+    ]);
+    const mimeType = recordingMimeType(audioTracks.length > 0);
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    } catch (error) {
+      // Don't leave hidden videos or capture tracks behind if the browser
+      // refuses the recording format.
+      for (const video of [remoteVideo, localVideo]) {
+        video.pause();
+        video.srcObject = null;
+        video.remove();
+      }
+      stream.getTracks().forEach((track) => track.stop());
+      if (audioContext) void audioContext.close().catch(() => undefined);
+      throw error;
+    }
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+
+    context.fillStyle = "#0b1513";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    const active: ActiveCallRecorder = {
+      recorder,
+      stream,
+      canvasStream,
+      audioContext,
+      videos: [remoteVideo, localVideo],
+      frame: 0,
+      startedAt: Date.now(),
+      ticketId: current.ticketId,
+      callId: current.id,
+      stopped: new Promise<Blob>((resolve) => {
+        recorder.onstop = () =>
+          resolve(new Blob(chunks, { type: recorder.mimeType || "video/webm" }));
+      }),
+    };
+
+    const draw = () => {
+      // Camera toggles replace the preview streams; follow the current refs.
+      if (remoteVideo.srcObject !== remoteStreamRef.current) {
+        remoteVideo.srcObject = remoteStreamRef.current;
+        void remoteVideo.play().catch(() => undefined);
+      }
+      if (localVideo.srcObject !== localStreamRef.current) {
+        localVideo.srcObject = localStreamRef.current;
+        void localVideo.play().catch(() => undefined);
+      }
+
+      context.fillStyle = "#0b1513";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      drawContained(context, remoteVideo, 0, 0, canvas.width, canvas.height);
+
+      const pipWidth = 320;
+      const pipHeight = 180;
+      const pipX = canvas.width - pipWidth - 24;
+      const pipY = canvas.height - pipHeight - 24;
+      context.fillStyle = "#132420";
+      context.fillRect(pipX, pipY, pipWidth, pipHeight);
+      drawContained(context, localVideo, pipX, pipY, pipWidth, pipHeight);
+      context.strokeStyle = "rgba(255,255,255,0.28)";
+      context.lineWidth = 2;
+      context.strokeRect(pipX, pipY, pipWidth, pipHeight);
+
+      active.frame = window.requestAnimationFrame(draw);
+    };
+    active.frame = window.requestAnimationFrame(draw);
+    recorder.start(1000);
+    return active;
+  }
+
+  function disposeCallRecorder(active: ActiveCallRecorder) {
+    window.cancelAnimationFrame(active.frame);
+    for (const video of active.videos) {
+      video.pause();
+      video.srcObject = null;
+      video.remove();
+    }
+    active.stream.getTracks().forEach((track) => track.stop());
+    if (active.audioContext) void active.audioContext.close().catch(() => undefined);
+  }
+
+  async function stopCallRecorder(upload = true) {
+    const active = recorderRef.current;
+    if (!active) return;
+    recorderRef.current = null;
+    recordingRef.current = false;
+    setRecording(false);
+    const durationSeconds = (Date.now() - active.startedAt) / 1000;
+    try {
+      if (active.recorder.state !== "inactive") active.recorder.stop();
+    } catch {
+      // The recorder may have been stopped by the browser.
+    }
+    const blob = await active.stopped.catch(() => new Blob());
+    disposeCallRecorder(active);
+    if (!upload || blob.size === 0) return;
+    try {
+      await uploadRecording(blob, {
+        ticketId: active.ticketId,
+        kind: "call",
+        callId: active.callId,
+        durationSeconds,
+      });
+      toast("Call recording saved to this request.");
+    } catch {
+      toast(
+        "The call recording couldn't be uploaded, so SupportIQ downloaded it to this device instead.",
+        "error",
+      );
+    }
+  }
+
+  async function startRecording() {
+    const current = callRef.current;
+    if (!current || phaseRef.current !== "active") return;
+    if (recordingRef.current || recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
+    try {
+      const response = await api.post<{ call: CallRecord }>(`/api/calls/${current.id}/recording`, {
+        enabled: true,
+      });
+      callRef.current = response.call;
+      setCall(response.call);
+      setCallVersion((value) => value + 1);
+      try {
+        const active = createCallRecorder(current);
+        recorderRef.current = active;
+        recordingRef.current = true;
+        setRecording(true);
+      } catch (recordError) {
+        void api.post(`/api/calls/${current.id}/recording`, { enabled: false }).catch(() => undefined);
+        throw recordError;
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      recordingBusyRef.current = false;
+      setRecordingBusy(false);
+    }
+  }
+
+  async function stopRecording() {
+    const current = callRef.current;
+    if (!recordingRef.current || recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
+    try {
+      if (current) {
+        await api.post(`/api/calls/${current.id}/recording`, { enabled: false }).catch(() => undefined);
+      }
+      await stopCallRecorder(true);
+    } finally {
+      recordingBusyRef.current = false;
+      setRecordingBusy(false);
+    }
+  }
+
   function cleanup() {
+    if (recordingRef.current) void stopCallRecorder(true);
     if (resetTimerRef.current !== null) {
       window.clearTimeout(resetTimerRef.current);
       resetTimerRef.current = null;
@@ -595,6 +867,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
           setCall(event.call);
         }
         finishCall(event.reason === "missed" ? "Missed call." : "Call ended.");
+        return;
+      }
+      case "call:recording": {
+        const id = event.callId ?? event.call?.id;
+        if (callRef.current?.id !== id) return;
+        if (event.call) {
+          callRef.current = event.call;
+          setCall(event.call);
+          setCallVersion((value) => value + 1);
+        }
+        // The other participant can stop a recording, so stop capturing too.
+        if (!event.call?.recordingBy && recordingRef.current) {
+          void stopCallRecorder(true);
+        }
         return;
       }
       case "call:signal": {
@@ -851,10 +1137,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       error,
       note,
       callVersion,
+      recording,
+      recordingBusy,
       startCall,
       acceptCall,
       declineCall,
       endCall,
+      startRecording,
+      stopRecording,
       toggleMic,
       toggleCamera,
       switchCamera,
@@ -876,6 +1166,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       error,
       note,
       callVersion,
+      recording,
+      recordingBusy,
     ],
   );
 
@@ -933,6 +1225,22 @@ function useCallDuration(call: CallRecord | null, active: boolean): number {
   return seconds;
 }
 
+function useElapsedSeconds(startedAt: string | null): number {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!startedAt) {
+      setSeconds(0);
+      return;
+    }
+    const start = new Date(startedAt).getTime();
+    const tick = () => setSeconds(Math.max(0, Math.round((Date.now() - start) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  return seconds;
+}
+
 function CallOverlay({ selfId }: { selfId: number | null }) {
   const {
     phase,
@@ -947,9 +1255,13 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
     canSwitchCamera,
     error,
     note,
+    recording,
+    recordingBusy,
     acceptCall,
     declineCall,
     endCall,
+    startRecording,
+    stopRecording,
     toggleMic,
     toggleCamera,
     switchCamera,
@@ -958,7 +1270,9 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
 
   const active = phase === "active";
   const duration = useCallDuration(call, active);
+  const recordingSeconds = useElapsedSeconds(call?.recordingStartedAt ?? null);
   const other = call ? (call.caller.id === selfId ? call.callee : call.caller) : null;
+  const recordedByOther = Boolean(call?.recordingBy && call.recordingBy.id !== selfId);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
 
@@ -1100,6 +1414,15 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
       aria-label="Active call"
     >
       <audio ref={remoteAudioRef} className="call-audio" autoPlay playsInline />
+      {call?.recordingBy ? (
+        <div className="call-recording-note" role="status">
+          <span className="call-recording-dot" />
+          {recordedByOther
+            ? `${call.recordingBy.name} is recording this call`
+            : "Recording this call"}
+          <span className="call-recording-time">{formatDuration(recordingSeconds)}</span>
+        </div>
+      ) : null}
       <div className="call-stage">
         {showRemoteVideo && remoteStream ? (
           <CallVideo stream={remoteStream} muted className="call-remote-video" />
@@ -1172,6 +1495,22 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
             <span>Flip</span>
           </button>
         ) : null}
+
+        <button
+          type="button"
+          className={`call-control ${recording ? "is-recording" : ""}`.trim()}
+          onClick={() => void (recording ? stopRecording() : startRecording())}
+          disabled={recordingBusy}
+          aria-pressed={recording}
+          title={
+            recording
+              ? "Stop recording this call"
+              : "Record this call — both people will see a recording notice"
+          }
+        >
+          {recording ? <Square size={17} /> : <Circle size={18} />}
+          <span>{recording ? "Stop rec" : "Record"}</span>
+        </button>
 
         <button
           type="button"

@@ -496,6 +496,8 @@ export interface CallRecord {
   answeredAt: string | null;
   endedAt: string | null;
   durationSeconds: number | null;
+  recordingBy: CallPerson | null;
+  recordingStartedAt: string | null;
 }
 
 export type RemoteSessionStatus =
@@ -578,6 +580,8 @@ export interface RemoteSession {
   endedReason: string | null;
   startedWith: "consent" | "password" | null;
   privacyMode: boolean;
+  recordingBy: CallPerson | null;
+  recordingStartedAt: string | null;
   dualTechnician: { id: number; name: string; role: Role } | null;
   primaryTechnicianRating: number | null;
   primaryTechnicianRatingComment: string | null;
@@ -587,6 +591,22 @@ export interface RemoteSession {
   dualTechnicianRatedAt: string | null;
   expiresAt: string;
   frame: RemoteFrameMeta | null;
+}
+
+export interface Recording {
+  id: number;
+  ticketId: number;
+  ticketRef: string | null;
+  kind: "call" | "remote";
+  callId: number | null;
+  remoteSessionId: number | null;
+  recordedBy: CallPerson;
+  filename: string;
+  mime: string;
+  size: number;
+  durationSeconds: number | null;
+  createdAt: string;
+  url: string;
 }
 
 export interface AppNotification {
@@ -630,6 +650,7 @@ export interface RealtimeEvent {
   call?: CallRecord;
   sessionId?: number;
   remoteSession?: RemoteSession;
+  recording?: Recording;
   fromUserId?: number;
   signalType?: "offer" | "answer" | "ice" | "state";
   payload?: unknown;

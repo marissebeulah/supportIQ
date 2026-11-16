@@ -15,6 +15,7 @@ const sessionSelect = `
     customer.name AS customer_name, customer.role AS customer_role,
     device.name AS agent_name,
     dual.name AS dual_technician_name, dual.role AS dual_technician_role,
+    recorder.name AS recording_by_name, recorder.role AS recording_by_role,
     EXISTS(
       SELECT 1 FROM agent_devices paired
       WHERE paired.user_id = r.customer_id AND paired.revoked_at IS NULL
@@ -25,6 +26,7 @@ const sessionSelect = `
   JOIN users customer ON customer.id = r.customer_id
   LEFT JOIN agent_devices device ON device.id = r.agent_device_id
   LEFT JOIN users dual ON dual.id = r.dual_technician_id
+  LEFT JOIN users recorder ON recorder.id = r.recording_by
 `;
 
 export function getSessionRow(id) {
@@ -83,6 +85,14 @@ export function serializeSession(row) {
     startedWith: row.started_with ?? null,
     // The customer's screen currently shows the privacy animation.
     privacyMode: Number(row.privacy_mode) === 1,
+    recordingBy: row.recording_by
+      ? {
+          id: row.recording_by,
+          name: row.recording_by_name ?? "Technician",
+          role: row.recording_by_role ?? "it",
+        }
+      : null,
+    recordingStartedAt: row.recording_started_at ?? null,
     dualTechnician: row.dual_technician_id
       ? {
           id: row.dual_technician_id,
@@ -149,7 +159,7 @@ export function closeSession(session, status, options = {}) {
     .prepare(
       `UPDATE remote_sessions
        SET status = ?, ended_at = COALESCE(ended_at, ?), ended_by = COALESCE(?, ended_by),
-         ended_reason = COALESCE(?, ended_reason)
+         ended_reason = COALESCE(?, ended_reason), recording_by = NULL, recording_started_at = NULL
        WHERE id = ? AND status IN ('requested', 'ready', 'active')`,
     )
     .run(status, now, userId, reason, session.id);

@@ -1744,7 +1744,7 @@ img {
 }
 
 .dot-sep::before {
-  content: "Â·";
+  content: "Ã‚Â·";
   color: var(--muted-2);
 }
 
@@ -8261,4 +8261,349 @@ img {
   display: flex;
   gap: 6px;
   padding: 2px 8px 7px;
+}
+
+/* ==========================================================================
+   Ticket printing, recordings & call/remote recording notices
+   ========================================================================== */
+
+.ticket-head-print {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ticket-print {
+  color: #111;
+}
+
+.print-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+  margin: 0 0 18px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.print-facts > div {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.print-facts dt {
+  width: 76px;
+  flex: 0 0 76px;
+  color: var(--muted);
+}
+
+.print-facts dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.print-section {
+  margin-top: 18px;
+}
+
+.print-section h2 {
+  margin-bottom: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line-strong);
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.print-description {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.print-activity,
+.print-messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.print-activity li {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.45;
+  break-inside: avoid;
+}
+
+.print-when {
+  width: 132px;
+  flex: 0 0 132px;
+  color: var(--muted);
+}
+
+.print-what {
+  flex: 1;
+  color: var(--ink);
+}
+
+.print-what em {
+  font-style: normal;
+  color: var(--muted);
+}
+
+.print-messages li {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  break-inside: avoid;
+}
+
+.print-messages li.is-internal {
+  padding-left: 10px;
+  border-left: 3px solid var(--warn);
+  background: rgba(150, 88, 10, 0.04);
+}
+
+.print-message-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.print-message-head strong {
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.print-internal {
+  padding: 1px 6px;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--warn);
+}
+
+.print-message-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.print-attachments {
+  margin: 5px 0 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.print-foot {
+  margin-top: 22px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 10px;
+  text-align: center;
+  color: var(--muted);
+}
+
+@media print {
+  .ticket-page > :not(.ticket-print) {
+    display: none !important;
+  }
+
+  /* The call dock lives outside the page tree; never print it. */
+  .call-panel {
+    display: none !important;
+  }
+
+  .ticket-print {
+    display: block !important;
+  }
+}
+
+/* ---------------------------------------------------------- Recording list */
+
+.recording-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recording-item {
+  display: flex;
+  gap: 9px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.recording-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.recording-icon {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.recording-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recording-title {
+  font-size: 12.5px;
+  font-weight: 640;
+  color: var(--ink);
+}
+
+.recording-meta {
+  font-size: 10.8px;
+  color: var(--muted);
+}
+
+.recording-video {
+  width: 100%;
+  max-height: 200px;
+  margin-top: 2px;
+  border-radius: 8px;
+  background: #0b1513;
+}
+
+.recording-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
+.recording-download:hover {
+  text-decoration: underline;
+}
+
+/* ------------------------------------------------- Call recording notices */
+
+.call-recording-note {
+  position: absolute;
+  top: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  padding: 6px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(9, 15, 18, 0.82);
+  color: #f5f8f6;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  backdrop-filter: blur(6px);
+}
+
+.call-recording-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: call-pulse 1.4s ease-in-out infinite;
+}
+
+.call-recording-time {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.call-control.is-recording {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+/* ------------------------------------------------ Remote recording notices */
+
+.remote-recording {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remote-recording-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: call-pulse 1.4s ease-in-out infinite;
+}
+
+.remote-record-btn.is-active,
+.remote-icon-btn.remote-record-btn.is-active {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.remote-recording-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 16px;
+  border-top: 1px dashed rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.06);
+  font-size: 11.2px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+.remote-recording-alert svg {
+  flex: 0 0 auto;
 }

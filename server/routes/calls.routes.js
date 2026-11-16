@@ -25,11 +25,13 @@ function fail(res, status, message) {
 const callSelect = `
   SELECT c.*, t.ref AS ticket_ref,
     caller.name AS caller_name, caller.role AS caller_role,
-    callee.name AS callee_name, callee.role AS callee_role
+    callee.name AS callee_name, callee.role AS callee_role,
+    recorder.name AS recording_by_name, recorder.role AS recording_by_role
   FROM calls c
   JOIN tickets t ON t.id = c.ticket_id
   JOIN users caller ON caller.id = c.caller_id
   JOIN users callee ON callee.id = c.callee_id
+  LEFT JOIN users recorder ON recorder.id = c.recording_by
 `;
 
 function getCallRow(callId) {
@@ -53,6 +55,14 @@ function serializeCall(row) {
     endedAt: row.ended_at ?? null,
     durationSeconds:
       answeredMs && endedMs ? Math.max(0, Math.round((endedMs - answeredMs) / 1000)) : null,
+    recordingBy: row.recording_by
+      ? {
+          id: row.recording_by,
+          name: row.recording_by_name ?? "Participant",
+          role: row.recording_by_role ?? null,
+        }
+      : null,
+    recordingStartedAt: row.recording_started_at ?? null,
   };
 }
 
@@ -75,7 +85,7 @@ function expireStaleCalls() {
     );
   if (!stale.length) return;
   const update = db.prepare(
-    "UPDATE calls SET status = 'missed', ended_at = COALESCE(ended_at, ?) WHERE id = ? AND status IN ('ringing', 'active')",
+    "UPDATE calls SET status = 'missed', ended_at = COALESCE(ended_at, ?), recording_by = NULL, recording_started_at = NULL WHERE id = ? AND status IN ('ringing', 'active')",
   );
   for (const item of stale) {
     const changed = update.run(now, item.id);
@@ -191,7 +201,7 @@ router.post("/calls", (req, res) => {
     }
     // A reloaded or abandoned call must not block a fresh one.
     db.prepare(
-      "UPDATE calls SET status = 'ended', ended_at = ?, ended_by = ? WHERE id = ? AND status IN ('ringing', 'active')",
+      "UPDATE calls SET status = 'ended', ended_at = ?, ended_by = ?, recording_by = NULL, recording_started_at = NULL WHERE id = ? AND status IN ('ringing', 'active')",
     ).run(nowIso(), req.user.id, existing.id);
     const endedRow = getCallRow(existing.id);
     if (endedRow) {
@@ -250,7 +260,7 @@ router.post("/calls/:id/decline", (req, res) => {
   if (call.callee_id !== req.user.id) return fail(res, 403, "Only the person being called can decline.");
   if (call.status !== "ringing") return fail(res, 409, "This call is no longer ringing.");
 
-  db.prepare("UPDATE calls SET status = 'declined', ended_at = ?, ended_by = ? WHERE id = ?").run(
+  db.prepare("UPDATE calls SET status = 'declined', ended_at = ?, ended_by = ?, recording_by = NULL, recording_started_at = NULL WHERE id = ?").run(
     nowIso(),
     req.user.id,
     call.id,
@@ -270,7 +280,7 @@ router.post("/calls/:id/end", (req, res) => {
 
   const status =
     call.status === "ringing" && call.caller_id === req.user.id ? "cancelled" : "ended";
-  db.prepare("UPDATE calls SET status = ?, ended_at = ?, ended_by = ? WHERE id = ?").run(
+  db.prepare("UPDATE calls SET status = ?, ended_at = ?, ended_by = ?, recording_by = NULL, recording_started_at = NULL WHERE id = ?").run(
     status,
     nowIso(),
     req.user.id,
@@ -279,6 +289,43 @@ router.post("/calls/:id/end", (req, res) => {
   const row = getCallRow(call.id);
   const payload = serializeCall(row);
   publish("call:ended", { callId: row.id, reason: status, call: payload }, participants(row));
+  return res.json({ call: payload });
+});
+
+/**
+ * Both people see a live recording notice while this flag is set. Either
+ * participant can start a recording (if none is running) or stop the one in
+ * progress, so nobody is recorded without a visible way out.
+ */
+router.post("/calls/:id/recording", (req, res) => {
+  const call = loadCall(req, res);
+  if (!call) return;
+  if (call.status !== "active") return fail(res, 409, "Start the call before recording it.");
+
+  const enabled = req.body?.enabled === true;
+  if (enabled) {
+    if (call.recording_by && call.recording_by !== req.user.id) {
+      return fail(res, 409, "This call is already being recorded.");
+    }
+    if (!call.recording_by) {
+      db.prepare(
+        "UPDATE calls SET recording_by = ?, recording_started_at = ? WHERE id = ? AND status = 'active'",
+      ).run(req.user.id, nowIso(), call.id);
+    }
+  } else {
+    // Either participant may stop a recording, even one they didn't start.
+    db.prepare(
+      "UPDATE calls SET recording_by = NULL, recording_started_at = NULL WHERE id = ?",
+    ).run(call.id);
+  }
+
+  const row = getCallRow(call.id);
+  const payload = serializeCall(row);
+  publish(
+    "call:recording",
+    { callId: row.id, call: payload, reason: enabled ? "started" : "stopped" },
+    participants(row),
+  );
   return res.json({ call: payload });
 });
 

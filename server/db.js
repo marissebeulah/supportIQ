@@ -5,7 +5,9 @@ import { backfillProductAssignments } from "./products.js";
 
 export const DATA_DIR = path.resolve(process.cwd(), "data");
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
+export const RECORDINGS_DIR = path.join(DATA_DIR, "recordings");
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
 
 export const db = new DatabaseSync(path.join(DATA_DIR, "supportiq.db"));
 db.exec("PRAGMA journal_mode = WAL;");
@@ -293,11 +295,14 @@ CREATE TABLE IF NOT EXISTS calls (
   created_at TEXT NOT NULL,
   answered_at TEXT,
   ended_at TEXT,
-  ended_by INTEGER REFERENCES users(id)
+  ended_by INTEGER REFERENCES users(id),
+  recording_by INTEGER REFERENCES users(id),
+  recording_started_at TEXT
 );
 
 -- Customer-consented remote support sessions driven by the native SupportIQ
--- Agent. The agent holds a per-device token; no screen or input data is stored.
+-- Agent. The agent holds a per-device token; frames and input are transient
+-- unless a participant explicitly starts a recording.
 CREATE TABLE IF NOT EXISTS remote_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
@@ -318,6 +323,8 @@ CREATE TABLE IF NOT EXISTS remote_sessions (
   last_frame_at TEXT,
   expires_at TEXT NOT NULL,
   privacy_mode INTEGER NOT NULL DEFAULT 0,
+  recording_by INTEGER REFERENCES users(id),
+  recording_started_at TEXT,
   dual_technician_id INTEGER REFERENCES users(id),
   primary_technician_rating INTEGER,
   primary_technician_rating_comment TEXT,
@@ -353,6 +360,23 @@ CREATE TABLE IF NOT EXISTS agent_pairing_codes (
   used_at TEXT
 );
 
+-- Call and remote-session recordings saved to the request record. Recordings
+-- are started by a technician only after both parties see a live notice.
+CREATE TABLE IF NOT EXISTS recordings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('call', 'remote')),
+  call_id INTEGER REFERENCES calls(id) ON DELETE SET NULL,
+  remote_session_id INTEGER REFERENCES remote_sessions(id) ON DELETE SET NULL,
+  recorded_by INTEGER NOT NULL REFERENCES users(id),
+  filename TEXT NOT NULL,
+  stored_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  duration_seconds INTEGER,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tickets_customer ON tickets(customer_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets(assignee_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_co_assignee ON tickets(co_assignee_id);
@@ -377,6 +401,7 @@ CREATE INDEX IF NOT EXISTS idx_remote_sessions_ticket ON remote_sessions(ticket_
 CREATE INDEX IF NOT EXISTS idx_remote_sessions_status ON remote_sessions(status);
 CREATE INDEX IF NOT EXISTS idx_agent_devices_user ON agent_devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_agent_pairing_codes_hash ON agent_pairing_codes(code_hash);
+CREATE INDEX IF NOT EXISTS idx_recordings_ticket ON recordings(ticket_id, created_at);
 `);
 
 for (const [table, column] of [["tickets", "product_id"], ["bot_conversations", "product_id"]]) {
@@ -430,10 +455,23 @@ for (const [column, def] of [
   ["dual_technician_rating", "INTEGER"],
   ["dual_technician_rating_comment", "TEXT"],
   ["dual_technician_rated_at", "TEXT"],
+  // Recording state is shared so both people see the live recording notice.
+  ["recording_by", "INTEGER REFERENCES users(id)"],
+  ["recording_started_at", "TEXT"],
 ]) {
   const columns = db.prepare("PRAGMA table_info(remote_sessions)").all();
   if (!columns.some((entry) => entry.name === column)) {
     db.exec(`ALTER TABLE remote_sessions ADD COLUMN ${column} ${def}`);
+  }
+}
+
+for (const [column, def] of [
+  ["recording_by", "INTEGER REFERENCES users(id)"],
+  ["recording_started_at", "TEXT"],
+]) {
+  const columns = db.prepare("PRAGMA table_info(calls)").all();
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE calls ADD COLUMN ${column} ${def}`);
   }
 }
 

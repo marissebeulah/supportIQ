@@ -12,6 +12,7 @@ import botRoutes from "./routes/bot.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import internalMessageRoutes from "./routes/internal-messages.routes.js";
 import uploadRoutes from "./routes/upload.routes.js";
+import recordingsRoutes from "./routes/recordings.routes.js";
 import reportsRoutes from "./routes/reports.routes.js";
 import callRoutes from "./routes/calls.routes.js";
 import remoteRoutes from "./routes/remote.routes.js";
@@ -107,6 +108,7 @@ app.use("/api", callRoutes);
 app.use("/api", remoteRoutes);
 app.use("/api", notificationRoutes);
 app.use("/api", uploadRoutes);
+app.use("/api", recordingsRoutes);
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });
