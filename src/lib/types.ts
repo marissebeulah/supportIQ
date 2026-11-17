@@ -11,6 +11,9 @@ export interface User {
   role: Role;
   company: string | null;
   title: string | null;
+  /** "google" or "facebook" when the account signs in with a provider. */
+  provider: string | null;
+  avatarUrl: string | null;
 }
 
 export interface Attachment {
@@ -591,6 +594,8 @@ export interface RemoteSession {
   dualTechnicianRatedAt: string | null;
   expiresAt: string;
   frame: RemoteFrameMeta | null;
+  /** Windows is refusing the agent's injected mouse and keyboard input. */
+  inputBlocked: boolean;
 }
 
 export interface Recording {

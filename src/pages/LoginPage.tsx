@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Check, Headset, LoaderCircle, Lock, MessagesSquare, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { useAuth, homeForRole } from "../lib/auth";
-import { errorMessage } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { Button, ErrorNote } from "../components/ui";
 import { useTitle } from "../lib/hooks";
 
@@ -32,6 +32,52 @@ const DEMO_ACCOUNTS = [
 
 const PASSWORD = "support123";
 
+type SocialProvider = { id: "google" | "facebook"; label: string; configured: boolean };
+
+// Codes the OAuth callback redirects back with, turned into a sentence here.
+const OAUTH_ERRORS: Record<string, string> = {
+  not_configured: "That sign-in option isn't set up on this server yet. Use your email and password instead.",
+  denied: "Sign-in was cancelled. Nothing was shared with SupportIQ.",
+  state: "That sign-in link expired. Please try again.",
+  email: "That account didn't share a verified email address, so we can't create a SupportIQ account.",
+  inactive: "That account is disabled. Contact your administrator.",
+  failed: "We couldn't finish signing you in. Please try again.",
+};
+
+function GoogleGlyph() {
+  return (
+    <svg viewBox="0 0 48 48" width="17" height="17" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M45.12 24.5c0-1.56-.14-3.06-.4-4.5H24v8.51h11.84c-.51 2.75-2.06 5.08-4.39 6.64v5.52h7.11c4.16-3.83 6.56-9.47 6.56-16.17z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 46c5.94 0 10.92-1.97 14.56-5.33l-7.11-5.52c-1.97 1.32-4.49 2.1-7.45 2.1-5.73 0-10.58-3.87-12.31-9.07H4.34v5.7C7.96 41.07 15.4 46 24 46z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M11.69 28.18c-.44-1.32-.69-2.73-.69-4.18s.25-2.86.69-4.18v-5.7H4.34A21.99 21.99 0 0 0 2 24c0 3.55.85 6.91 2.34 9.88l7.35-5.7z"
+      />
+      <path
+        fill="#EA4335"
+        d="M24 10.75c3.23 0 6.13 1.11 8.41 3.29l6.31-6.31C34.91 4.18 29.93 2 24 2 15.4 2 7.96 6.93 4.34 14.12l7.35 5.7c1.73-5.2 6.58-9.07 12.31-9.07z"
+      />
+    </svg>
+  );
+}
+
+function FacebookGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <path
+        fill="#1877F2"
+        d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.5 1.49-3.89 3.77-3.89 1.09 0 2.23.2 2.23.2v2.46h-1.26c-1.24 0-1.63.77-1.63 1.56v1.88h2.78l-.45 2.91h-2.33V22c4.78-.76 8.45-4.92 8.45-9.94z"
+      />
+    </svg>
+  );
+}
+
 export default function LoginPage() {
   const { user, ready, login } = useAuth();
   const navigate = useNavigate();
@@ -40,11 +86,36 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [providers, setProviders] = useState<SocialProvider[]>([]);
   useTitle("Sign in");
 
   useEffect(() => {
     if (user) navigate(homeForRole(user.role), { replace: true });
   }, [user, navigate]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get<{ providers: SocialProvider[] }>("/api/auth/oauth/providers")
+      .then((data) => {
+        if (active) setProviders(Array.isArray(data?.providers) ? data.providers : []);
+      })
+      .catch(() => {
+        // The email form still works when the provider list can't be read.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const code = new URLSearchParams(location.search).get("oauth_error");
+    if (code) setError(OAUTH_ERRORS[code] ?? OAUTH_ERRORS.failed);
+  }, [location.search]);
+
+  // A provider with no credentials on the server would only bounce back with an
+  // error, so it is not offered at all.
+  const availableProviders = providers.filter((provider) => provider.configured);
 
   if (ready && user) return <Navigate to={homeForRole(user.role)} replace />;
 
@@ -61,6 +132,12 @@ export default function LoginPage() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const startSocial = (provider: SocialProvider) => {
+    setError(null);
+    // A full navigation: the server redirects to the provider and back again.
+    window.location.assign(`/api/auth/oauth/${provider.id}/start`);
   };
 
   const fillDemo = (demoEmail: string) => {
@@ -182,6 +259,31 @@ export default function LoginPage() {
               {submitting ? "Signing in…" : "Sign in"}
             </Button>
           </form>
+
+          {availableProviders.length > 0 ? (
+            <div className="oauth-block">
+              <p className="oauth-divider">
+                <span>or continue with</span>
+              </p>
+              <div className="oauth-buttons">
+                {availableProviders.map((provider) => (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    className="oauth-btn"
+                    onClick={() => startSocial(provider)}
+                    disabled={submitting}
+                  >
+                    {provider.id === "google" ? <GoogleGlyph /> : <FacebookGlyph />}
+                    <span>Continue with {provider.label}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="oauth-hint">
+                We read your name, verified email address, and profile photo. Nothing else is shared.
+              </p>
+            </div>
+          ) : null}
 
           <p className="login-legal">
             New to SupportIQ? <Link to="/register">Create account</Link>

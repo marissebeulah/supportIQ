@@ -294,7 +294,7 @@ export function AppShell({ portal, children }: { portal: PortalKey; children: Re
 
         <div className="sidebar-foot">
           <div className="user-chip">
-            <Avatar name={user?.name ?? "Support"} size="sm" />
+            <Avatar name={user?.name ?? "Support"} size="sm" src={user?.avatarUrl ?? null} />
             <div className="user-chip-text">
               <span className="name">{user?.name}</span>
               <span className="role">{user ? ROLE_LABEL[user.role] : ""}</span>
@@ -409,7 +409,7 @@ export function AppShell({ portal, children }: { portal: PortalKey; children: Re
             ) : null}
             <LiveBadge status={liveStatus} />
             <div className="topbar-user">
-              <Avatar name={user?.name ?? "Support"} size="sm" />
+              <Avatar name={user?.name ?? "Support"} size="sm" src={user?.avatarUrl ?? null} />
               <span>{user?.name}</span>
             </div>
           </div>

@@ -1036,6 +1036,21 @@ img {
   font-size: 10.5px;
 }
 
+/* Profile photo from a social sign-in sits inside the same circle. */
+.avatar-photo {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-2, #f2f1ee);
+}
+
+.avatar-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+
 .avatar-md {
   width: 36px;
   height: 36px;
@@ -5132,6 +5147,75 @@ img {
 
 .login-form .btn {
   margin-top: 4px;
+}
+
+/* Social sign-in ------------------------------------------------ */
+
+.oauth-block {
+  margin-top: 20px;
+}
+
+.oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 10.4px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.oauth-divider::before,
+.oauth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.oauth-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.oauth-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.oauth-btn:hover {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.oauth-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.oauth-hint {
+  margin-top: 9px;
+  font-size: 10.7px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--muted-2);
 }
 
 .demo-box {

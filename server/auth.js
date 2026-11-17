@@ -31,6 +31,9 @@ export function publicUser(user) {
     role: user.role,
     company: user.company ?? null,
     title: user.title ?? null,
+    // Set when the person signed in with Google or Facebook.
+    provider: user.oauth_provider ?? null,
+    avatarUrl: user.avatar_url ?? null,
   };
 }
 

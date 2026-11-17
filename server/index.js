@@ -1,3 +1,6 @@
+// Must come first: every other module reads its configuration from process.env
+// while it is being imported.
+import "./env.js";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -7,6 +10,7 @@ import { addClient, removeClient } from "./realtime.js";
 import { ensureSeed } from "./seed.js";
 import { processDueFollowUps } from "./follow-ups.js";
 import authRoutes from "./routes/auth.routes.js";
+import oauthRoutes from "./routes/oauth.routes.js";
 import ticketRoutes from "./routes/ticket.routes.js";
 import botRoutes from "./routes/bot.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
@@ -36,7 +40,9 @@ app.use((req, res, next) => {
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(self)");
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    // Profile photos for customers who sign in with Google or Facebook are
+    // loaded from the provider's image host; nothing else is external.
+    "default-src 'self'; img-src 'self' data: blob: https://*.googleusercontent.com https://*.fbcdn.net https://platform-lookaside.fbsbx.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   );
   if (req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");
@@ -90,6 +96,7 @@ app.get("/api/events", requireAuth, (req, res) => {
   });
 });
 
+app.use("/api/auth/oauth", oauthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/agent/performance", (req, res, next) => {
   req.url = "/performance";

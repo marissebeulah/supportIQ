@@ -118,6 +118,52 @@ The backend is an **Express.js** API (Node.js) that can use either **SQLite** (d
 
 ---
 
+## Social sign-in (Google and Facebook)
+
+Customers can sign in with Google or Facebook instead of creating a password. The login page shows a **Continue with …** button only for providers that have credentials configured; a provider without credentials is hidden, so nobody is sent to a page that can only fail.
+
+Settings are the four environment variables below. They can be set in the process environment or in `.env` in the project root, which `server/env.js` loads at start-up; a value already present in the environment always wins over the file. Restart the server after changing them.
+
+```env
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+FACEBOOK_APP_ID=
+FACEBOOK_APP_SECRET=
+APP_BASE_URL=          # optional; public origin, e.g. https://support.example.com
+```
+
+### What the portal reads
+
+Only the profile basics: verified email address, display name, and profile photo. The photo is stored on the account (`users.avatar_url`) and shown in the portal; nothing else is requested and nothing is ever posted to the provider.
+
+- First sign-in creates a **customer** account with no password, so the password form can never be used to sign in to it.
+- If a SupportIQ account already uses that email, the provider is linked to it: the existing name, password, and ticket history are kept, and the password keeps working.
+- A provider that reports an unverified email, or shares no email at all, is refused with an explanation on the login page.
+- Supported providers are defined in `server/oauth.js`; adding another is one object there.
+
+### Google
+
+Google Cloud Console → **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**:
+
+- Authorised redirect URIs: one for each way you open the app (Google allows several).
+  - `http://localhost:5173/api/auth/oauth/google/callback` — `npm run dev`
+  - `http://localhost:3001/api/auth/oauth/google/callback` — the built app served by Express
+  - `https://localhost:5173/api/auth/oauth/google/callback` — `npm run dev:https`
+- Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+- Google accepts plain `http` only for `localhost`. To try it from another device, start `npm run dev:https` and register the `https://<host>:5173/api/auth/oauth/google/callback` URI instead.
+
+### Facebook
+
+[developers.facebook.com](https://developers.facebook.com) → **Create app → Facebook Login → Settings**:
+
+- Valid OAuth redirect URIs: `http://localhost:5173/api/auth/oauth/facebook/callback` for `npm run dev`, `http://localhost:3001/api/auth/oauth/facebook/callback` for the built app, and the matching `https://…:5173` URIs for `npm run dev:https`.
+- Set `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET`.
+- The app must be in **Live** mode before people outside its assigned roles can sign in.
+
+Without `APP_BASE_URL`, the redirect URI is built from the origin used to open the page: the Vite dev server proxies `/api` without rewriting the host, so `npm run dev` yields the `:5173` URI and the built server yields the `:3001` one. Set `APP_BASE_URL` when the app is reached at a hostname or proxy Express cannot see; it overrides the origin, and the value must match what you registered with the provider exactly. `GET /api/auth/oauth/providers` reports each provider's `configured` flag, which is what decides whether its button appears.
+
+---
+
 ## Running the Application
 
 | Command | Description |

@@ -303,17 +303,28 @@ export function Avatar({
   name,
   size = "md",
   className = "",
+  src = null,
 }: {
   name: string;
   size?: "sm" | "md" | "lg";
   className?: string;
+  /** Profile photo from a social sign-in; initials are the fallback. */
+  src?: string | null;
 }) {
   let hash = 0;
   for (let index = 0; index < name.length; index += 1) {
     hash = (hash + name.charCodeAt(index) * (index + 7)) % AVATAR_TONES.length;
   }
+  const tone = `avatar avatar-${size} avatar-tone-${AVATAR_TONES[hash]} ${className}`.trim();
+  if (src) {
+    return (
+      <span className={`${tone} avatar-photo`} aria-hidden>
+        <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" />
+      </span>
+    );
+  }
   return (
-    <span className={`avatar avatar-${size} avatar-tone-${AVATAR_TONES[hash]} ${className}`.trim()} aria-hidden>
+    <span className={tone} aria-hidden>
       {initials(name) || "?"}
     </span>
   );

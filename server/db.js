@@ -475,6 +475,26 @@ for (const [column, def] of [
   }
 }
 
+// Social sign-in. The provider's stable subject id and the profile photo are
+// kept on the account so the portal can show where a customer signed in from.
+// Password accounts leave these NULL and keep using password_hash.
+for (const [column, def] of [
+  ["oauth_provider", "TEXT"],
+  ["oauth_subject", "TEXT"],
+  ["avatar_url", "TEXT"],
+]) {
+  const columns = db.prepare("PRAGMA table_info(users)").all();
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE users ADD COLUMN ${column} ${def}`);
+  }
+}
+
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oauth
+  ON users(oauth_provider, oauth_subject)
+  WHERE oauth_subject IS NOT NULL;
+`);
+
 // Unattended access is opt-in per paired computer. Only the password hash is
 // stored, so neither the portal nor the API can read the customer's password.
 for (const [column, def] of [
