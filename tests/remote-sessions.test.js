@@ -300,6 +300,7 @@ test("native agent: pairing, consent, live frames, input, and stop", async () =>
   });
   assert.equal(input.status, 202);
   assert.equal(input.body.queued, 5);
+  assert.equal(input.body.inputBlocked, false);
   removeClient(liveClient);
   const pointerEvent = liveEvents
     .map((chunk) => {
@@ -347,6 +348,34 @@ test("native agent: pairing, consent, live frames, input, and stop", async () =>
     headers: agentHeaders(token),
   });
   assert.equal(drained.body.commands.length, 0);
+
+  // When Windows refuses the agent's injected input, the agent says so on its
+  // next poll and the technician's status poll can explain the dead screen.
+  await runRoute({
+    router: agentRouter,
+    url: `/poll?wait=0&sessionId=${sessionId}&input=blocked`,
+    method: "GET",
+    headers: agentHeaders(token),
+  });
+  const blockedStatus = await runRoute({
+    url: `/remote-sessions/${sessionId}/status`,
+    method: "GET",
+    user: agent,
+  });
+  assert.equal(blockedStatus.body.remoteSession.inputBlocked, true);
+
+  await runRoute({
+    router: agentRouter,
+    url: `/poll?wait=0&sessionId=${sessionId}`,
+    method: "GET",
+    headers: agentHeaders(token),
+  });
+  const healthyStatus = await runRoute({
+    url: `/remote-sessions/${sessionId}/status`,
+    method: "GET",
+    user: agent,
+  });
+  assert.equal(healthyStatus.body.remoteSession.inputBlocked, false);
 
   const keepalive = await runRoute({
     url: `/remote-sessions/${sessionId}/keepalive`,

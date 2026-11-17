@@ -1298,6 +1298,8 @@ function RemoteViewer({
   const [fps, setFps] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
+  // Windows refused the agent's injected input (usually an elevated window).
+  const [blockedInput, setBlockedInput] = useState(session.inputBlocked);
   const [privacyMode, setPrivacyMode] = useState(session.privacyMode);
   const [privacyBusy, setPrivacyBusy] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -1311,6 +1313,10 @@ function RemoteViewer({
   useEffect(() => {
     setPrivacyMode(session.privacyMode);
   }, [session.id, session.privacyMode]);
+
+  useEffect(() => {
+    setBlockedInput(session.inputBlocked);
+  }, [session.inputBlocked]);
 
   async function togglePrivacyMode() {
     if (privacyBusy) return;
@@ -1724,6 +1730,12 @@ function RemoteViewer({
       });
       if (response.ok) {
         setInputError(null);
+        // The agent reports on every poll whether Windows accepted its injected
+        // input, so a blocked desktop is explained the moment we send anything.
+        const payload = (await response.json().catch(() => null)) as
+          | { inputBlocked?: boolean }
+          | null;
+        setBlockedInput(Boolean(payload?.inputBlocked));
         return;
       }
       if (response.status === 409) {
@@ -2121,7 +2133,14 @@ function RemoteViewer({
                 ? `You are controlling ${session.customer.name}'s computer. This session is visible to them and can be stopped at any time.`
                 : `You are viewing ${session.customer.name}'s computer. ${session.requestedBy.name} controls the mouse and keyboard.`}
         </span>
-        {inputError ? <span className="error-text">{inputError}</span> : null}
+        {inputError ? (
+          <span className="error-text">{inputError}</span>
+        ) : blockedInput ? (
+          <span className="error-text">
+            Windows is blocking this PC's mouse and keyboard. If an administrator app is open, run the
+            SupportIQ Agent as administrator too.
+          </span>
+        ) : null}
       </div>
     </div>
   );

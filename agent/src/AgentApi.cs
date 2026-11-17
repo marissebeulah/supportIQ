@@ -119,7 +119,7 @@ namespace SupportIQ
     /// <summary>HTTP client for the SupportIQ API. All calls are synchronous.</summary>
     internal sealed class AgentApi
     {
-        public const string Version = "1.0.7";
+        public const string Version = "1.0.8";
         private static bool _tlsConfigured;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly string _server;
@@ -250,10 +250,16 @@ namespace SupportIQ
             return result;
         }
 
-        public PollResult Poll(int waitSeconds, long sessionId)
+        public PollResult Poll(int waitSeconds, long sessionId, bool inputBlocked = false)
         {
             string path = "/api/agent/poll?wait=" + waitSeconds.ToString(CultureInfo.InvariantCulture);
-            if (sessionId > 0) path += "&sessionId=" + sessionId.ToString(CultureInfo.InvariantCulture);
+            if (sessionId > 0)
+            {
+                path += "&sessionId=" + sessionId.ToString(CultureInfo.InvariantCulture);
+                // Windows refused the last injected event, so the technician needs
+                // to be told why the desktop ignores them.
+                if (inputBlocked) path += "&input=blocked";
+            }
             HttpWebRequest request = CreateRequest("GET", path, 35000);
             string text = Send(request, null, null);
 

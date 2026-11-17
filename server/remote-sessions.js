@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { db, nowIso } from "./db.js";
 import { publish } from "./realtime.js";
-import { clearSession, getFrameMeta, notifyUser } from "./remote-hub.js";
+import { clearSession, getFrameMeta, isInputBlocked, notifyUser } from "./remote-hub.js";
 
 export const REQUEST_TTL_MS = 15 * 60 * 1000;
 export const ACTIVE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -108,6 +108,9 @@ export function serializeSession(row) {
     dualTechnicianRatedAt: row.dual_technician_rated_at ?? null,
     expiresAt: row.expires_at,
     frame: getFrameMeta(row.id),
+    // Windows is refusing the agent's SendInput, so the technician's clicks and
+    // keystrokes never reach the desktop.
+    inputBlocked: isInputBlocked(row.id),
   };
 }
 

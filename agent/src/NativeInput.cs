@@ -268,6 +268,20 @@ namespace SupportIQ
         private static int pointerX = -1;
         private static int pointerY = -1;
 
+        // 1 when the last SendInput was refused, 0 when it was accepted.
+        private static int sendRefused;
+
+        /// <summary>
+        /// True when Windows refused the last injected event. UIPI blocks input
+        /// aimed at a window running at a higher integrity level, which looks
+        /// like a dead mouse and keyboard to the technician. The agent reports
+        /// this so the viewer can explain it instead of failing silently.
+        /// </summary>
+        public static bool InputBlocked
+        {
+            get { return Interlocked.CompareExchange(ref sendRefused, 0, 0) != 0; }
+        }
+
         /// <summary>Last position the technician pointed at, as 0..1 fractions of the screen.</summary>
         public static bool TryGetPointer(out double x, out double y)
         {
@@ -432,6 +446,7 @@ namespace SupportIQ
         {
             if (inputs == null || inputs.Length == 0) return;
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input)));
+            Interlocked.Exchange(ref sendRefused, sent == 0 ? 1 : 0);
             if (sent == 0)
             {
                 // Most often UIPI: an elevated window ignores input from this process.

@@ -13,6 +13,8 @@ const queues = new Map();
 const waiters = new Map();
 const frameWaiters = new Map();
 const pointers = new Map();
+// Session ids where the agent reported that Windows refused its injected input.
+const inputBlocked = new Map();
 
 export function setFrame(sessionId, buffer, meta = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_FRAME_BYTES) {
@@ -92,6 +94,20 @@ export function takeInput(sessionId) {
   return queue;
 }
 
+/**
+ * Records whether the agent's last injected input was refused by Windows
+ * (UIPI, e.g. an elevated window). Cleared as soon as injection works again.
+ */
+export function setInputBlocked(sessionId, blocked) {
+  if (!sessionId) return;
+  if (blocked) inputBlocked.set(sessionId, true);
+  else inputBlocked.delete(sessionId);
+}
+
+export function isInputBlocked(sessionId) {
+  return inputBlocked.get(sessionId) === true;
+}
+
 /** Latest normalised pointer position for one controlling technician. */
 export function setPointer(sessionId, userId, x, y) {
   pointers.set(`${sessionId}:${userId}`, { x, y, at: Date.now() });
@@ -110,6 +126,7 @@ export function getPointers(sessionId) {
 export function clearSession(sessionId) {
   frames.delete(sessionId);
   queues.delete(sessionId);
+  inputBlocked.delete(sessionId);
   const prefix = `${sessionId}:`;
   for (const key of [...pointers.keys()]) {
     if (key.startsWith(prefix)) pointers.delete(key);

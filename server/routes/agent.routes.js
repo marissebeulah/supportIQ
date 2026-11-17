@@ -22,12 +22,12 @@ import {
   agentServerUrl,
   agentFallbackServerUrl,
 } from "../remote-sessions.js";
-import { notifyUser, setFrame, takeInput, waitForUser } from "../remote-hub.js";
+import { notifyUser, setFrame, setInputBlocked, takeInput, waitForUser } from "../remote-hub.js";
 
 const router = express.Router();
 
 const AGENT_EXE = path.resolve(process.cwd(), "agent", "build", "SupportIQ-Agent.exe");
-export const AGENT_VERSION = "1.0.6";
+export const AGENT_VERSION = "1.0.8";
 let buildCache = { mtimeMs: 0, size: 0, sha256: null };
 
 /** Current agent build metadata; the hash lets the installed agent self-update. */
@@ -349,11 +349,20 @@ function buildPoll(agent, sessionId, fallbackServerUrl) {
   };
 }
 
-function pollHasWork(payload) {
-  if (payload.sessions.length > 0) return true;
+/**
+ * True when the agent has something new to act on.
+ *
+ * `sessions` always contains the session the agent is already streaming, so
+ * counting rows here made every poll return at once: the agent re-connected as
+ * fast as HTTP allowed (~140 polls a second) instead of long-polling. Anything
+ * except the session it is tracking, plus queued input and a session that is no
+ * longer active, is what should actually wake it.
+ */
+function pollHasWork(payload, trackedSessionId) {
   if (payload.commands.length > 0) return true;
   // Tell the agent immediately when its session ends or changes state.
-  return Boolean(payload.session && payload.session.status !== "active");
+  if (payload.session && payload.session.status !== "active") return true;
+  return payload.sessions.some((session) => session.id !== trackedSessionId);
 }
 
 router.get("/poll", requireAgent, async (req, res) => {
@@ -364,13 +373,21 @@ router.get("/poll", requireAgent, async (req, res) => {
   const fallbackServerUrl = agentFallbackServerUrl();
   let payload = buildPoll(req.agent, sessionId, fallbackServerUrl);
 
-  while (!pollHasWork(payload) && Date.now() < deadline) {
+  while (!pollHasWork(payload, sessionId) && Date.now() < deadline) {
     if (req.destroyed || res.writableEnded) return;
     await waitForUser(req.agent.user_id, deadline - Date.now());
     if (req.destroyed || res.writableEnded) return;
     expireStaleSessions();
     payload = buildPoll(req.agent, sessionId, fallbackServerUrl);
   }
+
+  // The agent tells us when Windows refuses injected input (usually because the
+  // window being controlled runs elevated). Keeping it here lets the technician
+  // read why their clicks do nothing instead of staring at a silent screen.
+  if (payload.session) {
+    setInputBlocked(payload.session.id, String(req.query.input ?? "") === "blocked");
+  }
+
   if (!res.headersSent) return res.json(payload);
   return undefined;
 });

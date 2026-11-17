@@ -616,7 +616,7 @@ namespace SupportIQ
                 try
                 {
                     long active = Interlocked.Read(ref _activeSessionId);
-                    PollResult poll = _api.Poll(20, active);
+                    PollResult poll = _api.Poll(20, active, ScreenInjector.InputBlocked);
                     _failures = 0;
                     if (!string.IsNullOrEmpty(poll.FallbackServerUrl) &&
                         !string.Equals(poll.FallbackServerUrl, _config.FallbackServerUrl, StringComparison.OrdinalIgnoreCase))

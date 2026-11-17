@@ -3,7 +3,14 @@ import { hashPassword, requireAuth, verifyPassword } from "../auth.js";
 import { db, nowIso } from "../db.js";
 import { publish } from "../realtime.js";
 import { canAccessTicket } from "../serialize.js";
-import { getFrame, notifyUser, queueInput, setPointer, waitForFrame } from "../remote-hub.js";
+import {
+  getFrame,
+  isInputBlocked,
+  notifyUser,
+  queueInput,
+  setPointer,
+  waitForFrame,
+} from "../remote-hub.js";
 import {
   ACTIVE_TTL_MS,
   OPEN_STATUSES,
@@ -500,7 +507,10 @@ router.post("/remote-sessions/:id/input", (req, res) => {
   }
 
   notifyUser(session.customer_id);
-  return res.status(202).json({ queued: events.length });
+  // Reporting this on every batch means the viewer learns that Windows is
+  // refusing the agent's injected input as soon as the technician moves a
+  // mouse, instead of leaving them with a screen that ignores them.
+  return res.status(202).json({ queued: events.length, inputBlocked: isInputBlocked(session.id) });
 });
 
 /** Keep the active session window alive for the full duration after approval. */
