@@ -128,7 +128,7 @@ The backend is an **Express.js** API (Node.js) that can use either **SQLite** (d
 | `npm run sync` | Pull the latest code from GitHub safely: stops if the API is running, backs up the database, clears stale SQLite journals, keeps your local data, and verifies integrity afterwards. |
 | `npm start` | Production build – first run `npm run build` then `node server/index.js`. |
 | `npm run build` | Compile TypeScript and bundle the React app into `dist/`. |
-| `npm test` | Run the Jest test suite. |
+| `npm test` | Run the test suite. Files run one at a time (`--test-concurrency=1`) because every test process opens the same SQLite file, and parallel runs intermittently failed on its lock. |
 | `npm run db:migrate` | Apply pending SQL migrations (MySQL/MariaDB only). |
 | `npm run db:reset` | Delete `data/` (database, uploads, backups); the next start recreates and seeds the database. |
 | `npm run db:seed` | Rebuild the database from the tracked dump `data/supportiq.sql`. Add `-- --force` to replace an existing database; it is backed up first. |

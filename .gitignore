@@ -6,6 +6,10 @@ data/*.db-shm
 data/*.db-wal
 data/*.db-journal
 data/backups/
+# Attachments and recordings created while using the app; the server recreates
+# the folders. The seed uploads that were already committed stay tracked.
+data/uploads/
+data/recordings/
 .certs/
 *.log
 agent/build/
