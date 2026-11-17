@@ -28,6 +28,7 @@ import { api, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useRealtime } from "../lib/hooks";
 import { firstName, formatSpan, relativeTime } from "../lib/format";
+import { createPressedButtons, isRemoteButton } from "../lib/pointer-buttons";
 import { recordingMimeType, uploadRecording } from "../lib/recordings";
 import type {
   AgentServerInfo,
@@ -1277,9 +1278,11 @@ function RemoteViewer({
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const cursorRef = useRef<HTMLDivElement | null>(null);
   const peerCursorRefs = useRef(new Map<number, HTMLDivElement>());
-  const peerPointsRef = useRef(new Map<number, { x: number; y: number }>());
+  const peerPointsRef = useRef(new Map<number, { x: number; y: number; at: number }>());
   const peerHideTimers = useRef(new Map<number, number>());
   const localPointRef = useRef<{ x: number; y: number } | null>(null);
+  /** Remote mouse buttons currently held, so a lost pointer can release them. */
+  const pressedButtons = useRef(createPressedButtons());
   const pendingRef = useRef<InputEvent[]>([]);
   const flushTimerRef = useRef<number | null>(null);
   const inputInflightRef = useRef(false);
@@ -1495,7 +1498,11 @@ function RemoteViewer({
       const pointer = event.pointer;
       // Your own pointer is drawn instantly by the local mouse handler.
       if (pointer.userId === user?.id) return;
-      peerPointsRef.current.set(pointer.userId, { x: pointer.x, y: pointer.y });
+      peerPointsRef.current.set(pointer.userId, {
+        x: pointer.x,
+        y: pointer.y,
+        at: Date.now(),
+      });
       setPeerCursors((current) =>
         current.some((peer) => peer.userId === pointer.userId)
           ? current
@@ -1573,9 +1580,24 @@ function RemoteViewer({
     let cancelled = false;
     let timer = 0;
     let after: number | null = null;
+    let running = false;
+
+    const schedule = (delay: number) => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void tick(), delay);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") schedule(0);
+    };
 
     const tick = async () => {
-      if (cancelled) return;
+      if (cancelled || running) return;
+      // Nobody is looking at a background tab, so don't pull 15 frames a
+      // second through the relay. The visibility listener resumes instantly.
+      if (document.visibilityState === "hidden") return;
+      running = true;
       let retryDelay = 0;
       try {
         // Hold the request until the agent has a newer frame, then draw it at
@@ -1619,13 +1641,17 @@ function RemoteViewer({
       } catch {
         if (!cancelled) setStatus("stalled");
         retryDelay = 500;
+      } finally {
+        running = false;
       }
-      if (!cancelled) timer = window.setTimeout(tick, retryDelay);
+      schedule(retryDelay);
     };
 
     void tick();
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearTimeout(timer);
     };
   }, [session.id]);
@@ -1803,7 +1829,10 @@ function RemoteViewer({
     const offset = pointerOffset(point.x, point.y);
     if (!offset) return;
     node.style.transform = `translate(${offset.left}px, ${offset.top}px)`;
-    node.style.opacity = "1";
+    // A resize re-measures every peer, but one that already went idle has to
+    // stay hidden instead of popping back at its last position.
+    const idle = Date.now() - point.at >= CURSOR_IDLE_MS;
+    node.style.opacity = idle ? "0" : "1";
   }
 
   function hidePeerCursor(userId: number) {
@@ -1824,22 +1853,41 @@ function RemoteViewer({
 
   function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     event.preventDefault();
+    // Capture the pointer so a drag that leaves the viewer still ends with a
+    // mouse-up instead of leaving the customer's PC stuck in a drag.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
     wrapRef.current?.focus();
     placeCursor(event.clientX, event.clientY);
     const point = contentPoint(event.clientX, event.clientY);
     if (point) enqueue({ t: "m", ...point });
-    if (event.button === 0 || event.button === 1 || event.button === 2) {
+    if (pressedButtons.current.press(event.button)) {
       enqueue({ t: "md", b: event.button });
     }
   }
 
   function onPointerUp(event: React.PointerEvent<HTMLDivElement>) {
     event.preventDefault();
-    if (event.button === 0 || event.button === 1 || event.button === 2) {
+    pressedButtons.current.release(event.button);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
+    if (isRemoteButton(event.button)) {
       enqueue({ t: "mu", b: event.button });
     }
   }
 
+  /** The browser took the pointer away mid-drag: release anything still down. */
+  function onPointerCancel(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
+    for (const button of pressedButtons.current.takeAll()) enqueue({ t: "mu", b: button });
+    hideCursor();
+  }
+
+  /* Scrolling is bound outside React, so re-bind when control or the session
+     changes: a co-helper added mid-session must not keep the previous
+     canControl/session closure, which silently dropped every wheel event. */
   useEffect(() => {
     const node = wrapRef.current;
     if (!node) return undefined;
@@ -1849,7 +1897,8 @@ function RemoteViewer({
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => node.removeEventListener("wheel", onWheel);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, canControl]);
 
   /* Keyboard -------------------------------------------------------------- */
   function keyToken(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -1984,6 +2033,7 @@ function RemoteViewer({
         onPointerMove={canControl ? onPointerMove : undefined}
         onPointerDown={canControl ? onPointerDown : undefined}
         onPointerUp={canControl ? onPointerUp : undefined}
+        onPointerCancel={canControl ? onPointerCancel : undefined}
         onPointerEnter={
           canControl
             ? (event) => placeCursor(event.clientX, event.clientY)
