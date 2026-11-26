@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
+  ArrowUp,
   Check,
   Circle,
   CircleDot,
@@ -33,6 +34,7 @@ import { recordingMimeType, uploadRecording } from "../lib/recordings";
 import type {
   AgentServerInfo,
   RemoteAgentDevice,
+  RemoteMonitor,
   RemoteSession,
   TicketDetail,
   TicketPerson,
@@ -103,6 +105,16 @@ function formatClock(totalSeconds: number): string {
 function expiryLabel(session: RemoteSession): string {
   const remaining = new Date(session.expiresAt).getTime() - Date.now();
   return remaining > 0 ? `expires in ${formatSpan(remaining)}` : "has expired";
+}
+
+function monitorLabel(monitor: RemoteMonitor): string {
+  const name = monitor.primary ? "Primary display" : `Display ${monitor.index + 1}`;
+  return `${name} · ${monitor.width} × ${monitor.height}`;
+}
+
+/** Default to the primary display when IT has not picked one. */
+function preferredMonitor(monitors: RemoteMonitor[]): RemoteMonitor | null {
+  return monitors.find((monitor) => monitor.primary) ?? monitors[0] ?? null;
 }
 
 function closedOutcome(session: RemoteSession): string {
@@ -258,6 +270,16 @@ export function RemoteSupportPanel({
   const pairedDevices = devices.data?.devices ?? [];
   const customerDevices = ticketDevices.data?.devices ?? [];
 
+  // Remote setup picks the customer PC and the display a session should share.
+  const [monitorDeviceId, setMonitorDeviceId] = useState<number | null>(null);
+  const [monitorChoice, setMonitorChoice] = useState<number | null>(null);
+  const [detectingMonitors, setDetectingMonitors] = useState(false);
+  const monitorDevice =
+    customerDevices.find((device) => device.id === monitorDeviceId) ?? customerDevices[0] ?? null;
+  const selectedMonitor =
+    (monitorDevice?.monitors ?? []).find((monitor) => monitor.index === monitorChoice) ??
+    preferredMonitor(monitorDevice?.monitors ?? []);
+
   /* Events can be missed (API restart, network blip), so also poll the session
      record. Without this, a missed "remote:active" event leaves the technician
      stuck on "Waiting for the customer to allow access" for a live session. */
@@ -289,6 +311,7 @@ export function RemoteSupportPanel({
   const [pairing, setPairing] = useState<PairingCode | null>(null);
   const [generating, setGenerating] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [downloadStarted, setDownloadStarted] = useState(false);
   const [revokingId, setRevokingId] = useState<number | null>(null);
   const [recordingStopping, setRecordingStopping] = useState(false);
 
@@ -297,7 +320,7 @@ export function RemoteSupportPanel({
     try {
       const response = await api.post<{ remoteSession: RemoteSession; reused?: boolean }>(
         "/api/remote-sessions",
-        { ticketId: ticket.id },
+        { ticketId: ticket.id, monitorIndex: selectedMonitor?.index },
       );
       toast(
         response.reused
@@ -310,6 +333,23 @@ export function RemoteSupportPanel({
       toast(errorMessage(error), "error");
     } finally {
       setRequesting(false);
+    }
+  }
+
+  async function detectMonitors(device: RemoteAgentDevice) {
+    setDetectingMonitors(true);
+    try {
+      await api.post(
+        `/api/remote-sessions/ticket/${ticket.id}/devices/${device.id}/detect-monitors`,
+      );
+      // The agent answers on its next poll, so give it a moment before reloading.
+      await new Promise((resolve) => window.setTimeout(resolve, 900));
+      ticketDevices.reload();
+      toast("Asked the agent to detect its monitors.", "info");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setDetectingMonitors(false);
     }
   }
 
@@ -364,6 +404,14 @@ export function RemoteSupportPanel({
     }
   }
 
+  // The browser's download UI is outside this page, so confirm the click with
+  // a short-lived marker above the install button.
+  useEffect(() => {
+    if (!downloadStarted) return;
+    const timer = window.setTimeout(() => setDownloadStarted(false), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [downloadStarted]);
+
   async function downloadInstaller() {
     setInstalling(true);
     try {
@@ -379,6 +427,7 @@ export function RemoteSupportPanel({
       document.body.appendChild(link);
       link.click();
       link.remove();
+      setDownloadStarted(true);
       toast("Installer downloaded. Run it on the customer's PC to install and pair the agent.", "info");
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -439,6 +488,18 @@ export function RemoteSupportPanel({
               <Monitor size={14} /> Request session
             </Button>
           </div>
+          <MonitorSetup
+            devices={customerDevices}
+            deviceId={monitorDevice?.id ?? null}
+            monitorIndex={selectedMonitor?.index ?? null}
+            detecting={detectingMonitors}
+            onDevice={(deviceId) => {
+              setMonitorDeviceId(deviceId);
+              setMonitorChoice(null);
+            }}
+            onMonitor={setMonitorChoice}
+            onDetect={(device) => void detectMonitors(device)}
+          />
           <UnattendedConnect
             ticketId={ticket.id}
             customerName={ticket.customer.name}
@@ -609,6 +670,8 @@ export function RemoteSupportPanel({
             onGenerate={() => void generateCode()}
             onInstall={() => void downloadInstaller()}
             installing={installing}
+            downloadStarted={downloadStarted}
+            onDownloadStarted={() => setDownloadStarted(true)}
             onCopy={copyText}
             downloadAvailable={download.data?.available ?? false}
             devices={pairedDevices}
@@ -669,6 +732,8 @@ export function RemoteSupportPanel({
           onGenerate={() => void generateCode()}
           onInstall={() => void downloadInstaller()}
           installing={installing}
+          downloadStarted={downloadStarted}
+          onDownloadStarted={() => setDownloadStarted(true)}
           onCopy={copyText}
           downloadAvailable={download.data?.available ?? false}
           devices={pairedDevices}
@@ -738,6 +803,8 @@ function AgentSetup({
   onGenerate,
   onInstall,
   installing,
+  downloadStarted,
+  onDownloadStarted,
   onCopy,
   downloadAvailable,
   devices,
@@ -749,6 +816,8 @@ function AgentSetup({
   onGenerate: () => void;
   onInstall: () => void;
   installing: boolean;
+  downloadStarted: boolean;
+  onDownloadStarted: () => void;
   onCopy: (value: string) => void;
   downloadAvailable: boolean;
   devices: RemoteAgentDevice[];
@@ -770,6 +839,12 @@ function AgentSetup({
             <small>Windows 10 or 11. One click, no admin rights needed.</small>
           </span>
           <div className="agent-install">
+            {downloadStarted ? (
+              <span className="agent-download-started" role="status" aria-live="polite">
+                <ArrowUp size={12} aria-hidden="true" />
+                Download started — check your browser
+              </span>
+            ) : null}
             <Button
               size="sm"
               onClick={onInstall}
@@ -782,6 +857,7 @@ function AgentSetup({
               className={`link-button ${downloadAvailable ? "" : "is-disabled"}`}
               href={downloadAvailable ? "/api/agent/download" : undefined}
               aria-disabled={!downloadAvailable}
+              onClick={downloadAvailable ? onDownloadStarted : undefined}
             >
               just the .exe
             </a>
@@ -870,6 +946,101 @@ function AgentSetup({
   );
 }
 
+/* --------------------------------------------------------- Monitor setup */
+
+/**
+ * Remote setup helper for multi-monitor PCs: lists the displays each paired PC
+ * reported and lets IT pick the one a session should share.
+ */
+function MonitorSetup({
+  devices,
+  deviceId,
+  monitorIndex,
+  detecting,
+  onDevice,
+  onMonitor,
+  onDetect,
+}: {
+  devices: RemoteAgentDevice[];
+  deviceId: number | null;
+  monitorIndex: number | null;
+  detecting: boolean;
+  onDevice: (deviceId: number) => void;
+  onMonitor: (index: number) => void;
+  onDetect: (device: RemoteAgentDevice) => void;
+}) {
+  if (devices.length === 0) return null;
+  const device = devices.find((entry) => entry.id === deviceId) ?? devices[0];
+  const monitors = device.monitors ?? [];
+
+  return (
+    <div className="remote-monitors">
+      <div className="remote-monitors-head">
+        <span className="remote-unattended-icon">
+          <Monitor size={14} />
+        </span>
+        <div className="remote-monitors-copy">
+          <strong>Monitors</strong>
+          <p>Choose which display this PC shares with IT support.</p>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => onDetect(device)}
+          loading={detecting}
+        >
+          <RefreshCw size={13} /> Detect monitors
+        </Button>
+      </div>
+      {devices.length > 1 ? (
+        <select
+          className="select"
+          aria-label="Customer PC to detect"
+          value={device.id}
+          onChange={(event) => onDevice(Number(event.target.value))}
+        >
+          {devices.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.name}
+              {entry.monitors?.length ? ` · ${entry.monitors.length} displays` : ""}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {monitors.length === 0 ? (
+        <p className="remote-monitors-empty">
+          <TriangleAlert size={12} /> No displays reported yet. Make sure the SupportIQ Agent is
+          running on {device.name}, then detect again.
+        </p>
+      ) : (
+        <div className="remote-monitor-list" role="radiogroup" aria-label="Monitor to share">
+          {monitors.map((monitor) => {
+            const selected = monitor.index === monitorIndex;
+            return (
+              <button
+                key={monitor.index}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={`remote-monitor ${selected ? "is-selected" : ""}`.trim()}
+                onClick={() => onMonitor(monitor.index)}
+              >
+                <span className="remote-monitor-name">
+                  {monitor.primary ? "Primary display" : `Display ${monitor.index + 1}`}
+                </span>
+                <span className="remote-monitor-size">
+                  {monitor.width} × {monitor.height}
+                </span>
+                {selected ? <Check size={13} /> : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------------------------------------------------- Unattended access UI */
 
 const DEVICE_ONLINE_MS = 90 * 1000;
@@ -899,6 +1070,7 @@ function UnattendedConnect({
   const { toast } = useToast();
   const enabled = devices.filter((device) => device.unattendedEnabled);
   const [deviceId, setDeviceId] = useState<number | null>(null);
+  const [monitorIndex, setMonitorIndex] = useState<number | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [setupDeviceId, setSetupDeviceId] = useState<number | null>(null);
@@ -1026,6 +1198,10 @@ function UnattendedConnect({
       : enabled[0].id;
   const activeDevice = enabled.find((device) => device.id === activeId) ?? enabled[0];
   const activeOnline = deviceIsOnline(activeDevice);
+  const activeMonitors = activeDevice.monitors ?? [];
+  const activeMonitor =
+    activeMonitors.find((monitor) => monitor.index === monitorIndex) ??
+    preferredMonitor(activeMonitors);
 
   async function connect() {
     if (!password) {
@@ -1037,6 +1213,7 @@ function UnattendedConnect({
       await api.post("/api/remote-sessions/unattended", {
         ticketId,
         deviceId: activeId,
+        monitorIndex: activeMonitor?.index,
         password,
       });
       setPassword("");
@@ -1069,7 +1246,10 @@ function UnattendedConnect({
           className="select"
           aria-label="Customer PC"
           value={activeId}
-          onChange={(event) => setDeviceId(Number(event.target.value))}
+          onChange={(event) => {
+            setDeviceId(Number(event.target.value));
+            setMonitorIndex(null);
+          }}
         >
           {enabled.map((device) => (
             <option key={device.id} value={device.id}>
@@ -1079,6 +1259,20 @@ function UnattendedConnect({
             </option>
           ))}
         </select>
+        {activeMonitors.length > 1 ? (
+          <select
+            className="select"
+            aria-label="Monitor to share"
+            value={activeMonitor?.index ?? activeMonitors[0].index}
+            onChange={(event) => setMonitorIndex(Number(event.target.value))}
+          >
+            {activeMonitors.map((monitor) => (
+              <option key={monitor.index} value={monitor.index}>
+                {monitorLabel(monitor)}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <input
           className="input"
           type="password"
@@ -1174,6 +1368,9 @@ function DeviceCard({
           <p>
             Paired {relativeTime(device.createdAt)}
             {device.lastSeenAt ? ` · last seen ${relativeTime(device.lastSeenAt)}` : ""}
+            {(device.monitors ?? []).length > 0
+              ? ` · ${device.monitors.length} ${device.monitors.length === 1 ? "monitor" : "monitors"}`
+              : ""}
           </p>
         </div>
         <Button size="sm" variant="ghost" onClick={onForget} loading={forgetting}>

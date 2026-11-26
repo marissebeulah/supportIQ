@@ -1,0 +1,19 @@
+{
+  "name": "SupportIQ — Customer support, in one place",
+  "short_name": "SupportIQ",
+  "description": "Ask for help, follow every update from IT, and rate the service when a request is done.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f3f0e8",
+  "theme_color": "#101828",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

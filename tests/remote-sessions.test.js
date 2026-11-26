@@ -101,7 +101,7 @@ function createTicket(customerId, assigneeId) {
   return Number(result.lastInsertRowid);
 }
 
-async function pairDevice(customer, deviceName) {
+async function pairDevice(customer, deviceName, monitors = null) {
   const code = await runRoute({
     router: agentRouter,
     url: "/pairing-codes",
@@ -116,7 +116,13 @@ async function pairDevice(customer, deviceName) {
     router: agentRouter,
     url: "/pair",
     method: "POST",
-    body: { code: code.body.code, deviceName, platform: "windows", agentVersion: "1.0.0" },
+    body: {
+      code: code.body.code,
+      deviceName,
+      platform: "windows",
+      agentVersion: "1.0.0",
+      ...(monitors ? { monitors } : {}),
+    },
   });
   assert.equal(paired.status, 201);
   assert.ok(paired.body.token);
@@ -729,6 +735,103 @@ test("unattended access: customer opt-in, password connect, and limits", async (
     body: { ticketId, deviceId: limited.device.id, password },
   });
   assert.equal(locked.status, 429);
+});
+
+test("multi-monitor setup: detect displays and pick the shared monitor", async (t) => {
+  const customer = userByRole("customer");
+  const agent = userByRole("it");
+  const ticketId = createTicket(customer.id, agent.id);
+  const deviceName = `Dual monitor PC ${Date.now()}`;
+
+  t.after(() => {
+    db.prepare("DELETE FROM remote_sessions WHERE ticket_id = ?").run(ticketId);
+    db.prepare("DELETE FROM agent_devices WHERE user_id = ? AND name = ?").run(customer.id, deviceName);
+    db.prepare("DELETE FROM tickets WHERE id = ?").run(ticketId);
+  });
+
+  const monitors = [
+    { index: 0, name: "DISPLAY1", primary: true, x: 0, y: 0, width: 1920, height: 1080 },
+    { index: 1, name: "DISPLAY2", primary: false, x: 1920, y: 0, width: 2560, height: 1440 },
+  ];
+  const paired = await pairDevice(customer, deviceName, monitors);
+  assert.equal(paired.device.monitors.length, 2);
+  assert.equal(paired.device.monitors[1].width, 2560);
+  assert.equal(paired.device.monitors[0].primary, true);
+
+  // The agent refreshes the list on its next request (for example after a
+  // monitor was plugged in).
+  const updated = [
+    ...monitors,
+    { index: 2, name: "DISPLAY3", primary: false, x: 4480, y: 0, width: 1280, height: 1024 },
+  ];
+  const reported = await runRoute({
+    router: agentRouter,
+    url: "/poll?wait=0",
+    method: "GET",
+    headers: {
+      ...agentHeaders(paired.token),
+      "x-agent-monitors": Buffer.from(JSON.stringify(updated)).toString("base64"),
+    },
+  });
+  assert.equal(reported.status, 200);
+  assert.equal(reported.body.device.monitors.length, 3);
+
+  // Only IT can ask the PC to re-detect its displays.
+  const route = `/remote-sessions/ticket/${ticketId}/devices/${paired.device.id}/detect-monitors`;
+  const refused = await runRoute({
+    url: route,
+    method: "POST",
+    user: customer,
+    params: { ticketId: String(ticketId), deviceId: String(paired.device.id) },
+  });
+  assert.equal(refused.status, 403);
+
+  const detected = await runRoute({
+    url: route,
+    method: "POST",
+    user: agent,
+    params: { ticketId: String(ticketId), deviceId: String(paired.device.id) },
+  });
+  assert.equal(detected.status, 200);
+  assert.equal(detected.body.requested, true);
+  assert.equal(detected.body.device.monitors.length, 3);
+
+  // The request reaches the agent's long-poll exactly once.
+  const detectPoll = await runRoute({
+    router: agentRouter,
+    url: "/poll?wait=0",
+    method: "GET",
+    headers: agentHeaders(paired.token),
+  });
+  assert.equal(detectPoll.body.detectMonitors, true);
+  const nextPoll = await runRoute({
+    router: agentRouter,
+    url: "/poll?wait=0",
+    method: "GET",
+    headers: agentHeaders(paired.token),
+  });
+  assert.equal(nextPoll.body.detectMonitors, false);
+
+  // The technician's chosen display is stored on the session.
+  const created = await runRoute({
+    url: "/remote-sessions",
+    method: "POST",
+    user: agent,
+    body: { ticketId, monitorIndex: 1 },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.remoteSession.monitorIndex, 1);
+
+  // IT's remote setup lists the detected displays for that PC.
+  const devices = await runRoute({
+    url: `/remote-sessions/ticket/${ticketId}/devices`,
+    method: "GET",
+    user: agent,
+  });
+  assert.equal(devices.status, 200);
+  const listed = devices.body.devices.find((device) => device.id === paired.device.id);
+  assert.equal(listed.monitors.length, 3);
+  assert.equal(listed.monitors[1].height, 1440);
 });
 
 test("pairing the same computer again reuses its entry instead of adding duplicates", async (t) => {

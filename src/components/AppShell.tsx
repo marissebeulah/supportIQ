@@ -7,6 +7,7 @@ import {
   CircleCheck,
   CircleX,
   ContactRound,
+  Ellipsis,
   FileText,
   Gauge,
   Headset,
@@ -39,6 +40,8 @@ export type PortalKey = "customer" | "it" | "admin";
 type NavItem = {
   to: string;
   label: string;
+  /** Shorter label used in the phone tab bar. */
+  shortLabel?: string;
   icon: IconType;
   end?: boolean;
   badge?: "unread" | "open" | "late";
@@ -56,7 +59,7 @@ const PORTALS: Record<PortalKey, { label: string; subtitle: string; items: NavIt
     subtitle: "Help, tracked",
     items: [
       { to: "/portal", label: "Overview", icon: LayoutDashboard, end: true },
-      { to: "/portal/assistant", label: "Support assistant", icon: Sparkles },
+      { to: "/portal/assistant", label: "Support assistant", shortLabel: "Assistant", icon: Sparkles },
       { to: "/portal/requests", label: "My requests", icon: MessagesSquare, badge: "unread" },
       { to: "/portal/requests/new", label: "New request", icon: Plus },
       { to: "/portal/status", label: "Connection check", icon: Activity },
@@ -82,7 +85,7 @@ const PORTALS: Record<PortalKey, { label: string; subtitle: string; items: NavIt
     items: [
       { to: "/admin", label: "Dashboard", icon: Gauge, end: true },
       { to: "/admin/reports", label: "Reports", icon: FileText },
-      { to: "/admin/requests", label: "All requests", icon: Ticket, badge: "late" },
+      { to: "/admin/requests", label: "All requests", shortLabel: "Requests", icon: Ticket, badge: "late" },
       { to: "/admin/conversations", label: "Assistant conversations", icon: MessagesSquare },
       { to: "/admin/automation", label: "Automation", icon: Zap },
       { to: "/admin/team", label: "IT team", icon: Users },
@@ -93,6 +96,14 @@ const PORTALS: Record<PortalKey, { label: string; subtitle: string; items: NavIt
       { to: "/admin/settings", label: "Settings", icon: Settings },
     ],
   },
+};
+
+/** Primary destinations in the phone-sized bottom tab bar. Everything else
+ *  lives behind “More”, which opens the full navigation drawer. */
+const MOBILE_TABS: Record<PortalKey, string[]> = {
+  customer: ["/portal", "/portal/assistant", "/portal/requests", "/portal/requests/new"],
+  it: ["/agent", "/agent/queue", "/agent/resolved", "/agent/messages"],
+  admin: ["/admin", "/admin/requests", "/admin/reports", "/admin/messages"],
 };
 
 export function AppShell({ portal, children }: { portal: PortalKey; children: ReactNode }) {
@@ -108,6 +119,13 @@ export function AppShell({ portal, children }: { portal: PortalKey; children: Re
   const notifRef = useRef<HTMLDivElement | null>(null);
   const config = PORTALS[portal];
   const callSecurity = callSecureContext();
+  const mobileItems = useMemo(
+    () =>
+      MOBILE_TABS[portal]
+        .map((path) => config.items.find((item) => item.to === path))
+        .filter((item): item is NavItem => Boolean(item)),
+    [portal, config.items],
+  );
 
   const ticketFeed = useApi<TicketListResponse>(
     () => api.get<TicketListResponse>("/api/tickets?limit=100"),
@@ -247,6 +265,15 @@ export function AppShell({ portal, children }: { portal: PortalKey; children: Re
       navigate("/login", { replace: true });
     }
   };
+
+  // Pick the longest matching tab so “New request” wins over “My requests”.
+  const activeMobileTab = useMemo(() => {
+    if (location.pathname.startsWith("/agent/tickets/")) return "/agent/queue";
+    const matches = mobileItems.filter(
+      (item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+    );
+    return matches.sort((a, b) => b.to.length - a.to.length)[0]?.to ?? null;
+  }, [mobileItems, location.pathname]);
 
   return (
     <div className="shell">
@@ -442,6 +469,43 @@ export function AppShell({ portal, children }: { portal: PortalKey; children: Re
           {children}
         </main>
       </div>
+
+      <nav className="mobile-tabs" aria-label="Quick navigation">
+        {mobileItems.map((item) => {
+          const Icon = item.icon;
+          const count = item.badge ? badges[item.badge] ?? 0 : 0;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={`mobile-tab ${activeMobileTab === item.to ? "is-active" : ""}`.trim()}
+            >
+              <span className="mobile-tab-icon">
+                <Icon size={20} strokeWidth={1.9} />
+                {count > 0 ? (
+                  <span className={`mobile-tab-badge ${item.badge === "late" ? "is-danger" : ""}`}>
+                    {count > 99 ? "99+" : count}
+                  </span>
+                ) : null}
+              </span>
+              <span className="mobile-tab-label">{item.shortLabel ?? item.label}</span>
+            </NavLink>
+          );
+        })}
+        <button
+          type="button"
+          className={`mobile-tab ${open ? "is-open" : !activeMobileTab ? "is-active" : ""}`.trim()}
+          aria-label="More navigation"
+          aria-expanded={open}
+          onClick={() => setOpen(true)}
+        >
+          <span className="mobile-tab-icon">
+            <Ellipsis size={20} strokeWidth={1.9} />
+          </span>
+          <span className="mobile-tab-label">More</span>
+        </button>
+      </nav>
     </div>
   );
 }

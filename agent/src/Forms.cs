@@ -38,6 +38,8 @@ namespace SupportIQ
         // Read by the capture thread: while the privacy screen hides the real
         // pointer, frames get a drawn cursor instead of the system one.
         private volatile bool _privacyActive;
+        // Display this session shares; -1 means the primary screen.
+        private volatile int _monitorIndex = -1;
 
         private Panel _pairPanel;
         private Panel _pairedPanel;
@@ -78,7 +80,7 @@ namespace SupportIQ
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
             Font = new Font("Segoe UI", 9F);
-            Icon = SystemIcons.Application;
+            Icon = BrandIcon.Load();
 
             BuildUi();
             BuildTray();
@@ -245,7 +247,7 @@ namespace SupportIQ
         private void BuildTray()
         {
             _tray = new NotifyIcon();
-            _tray.Icon = SystemIcons.Application;
+            _tray.Icon = BrandIcon.Load();
             _tray.Text = "SupportIQ Agent";
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("Open SupportIQ Agent", null, delegate { Restore(); });
@@ -618,6 +620,12 @@ namespace SupportIQ
                     long active = Interlocked.Read(ref _activeSessionId);
                     PollResult poll = _api.Poll(20, active, ScreenInjector.InputBlocked);
                     _failures = 0;
+                    if (poll.DetectMonitors)
+                    {
+                        // Remote setup asked for the current display list.
+                        Monitors.Refresh();
+                        Log.Write("Monitors re-detected: " + Monitors.Snapshot().Length);
+                    }
                     if (!string.IsNullOrEmpty(poll.FallbackServerUrl) &&
                         !string.Equals(poll.FallbackServerUrl, _config.FallbackServerUrl, StringComparison.OrdinalIgnoreCase))
                     {
@@ -636,6 +644,14 @@ namespace SupportIQ
                         }
                         else
                         {
+                            // Follow a monitor change from the technician without
+                            // restarting the session.
+                            int monitorIndex = MonitorIndexFrom(current);
+                            if (monitorIndex != _monitorIndex)
+                            {
+                                _monitorIndex = monitorIndex;
+                                ScreenInjector.SetMonitor(monitorIndex);
+                            }
                             ScreenInjector.Apply(poll.Commands);
                             bool privacy = Json.GetBool(current, "privacyMode");
                             string requester = RequesterName(current);
@@ -724,6 +740,21 @@ namespace SupportIQ
             }
         }
 
+        /// <summary>Display index from a session payload; -1 means primary.</summary>
+        private static int MonitorIndexFrom(Dictionary<string, object> session)
+        {
+            object value;
+            if (session == null || !session.TryGetValue("monitorIndex", out value) || value == null)
+            {
+                return -1;
+            }
+            long index = Json.GetLong(session, "monitorIndex");
+            if (index < 0 || index > int.MaxValue) return -1;
+            // A session can answer on another paired PC; only use the index when
+            // this computer actually has that display.
+            return index < Monitors.Snapshot().Length ? (int)index : -1;
+        }
+
         private static string RequesterName(Dictionary<string, object> session)
         {
             Dictionary<string, object> by = Json.AsDict(session.ContainsKey("requestedBy") ? session["requestedBy"] : null);
@@ -789,9 +820,15 @@ namespace SupportIQ
             // A new session gets a fresh chance at privacy mode.
             _privacyUnavailable = false;
 
+            int monitorIndex = MonitorIndexFrom(session);
+            _monitorIndex = monitorIndex;
+            ScreenInjector.SetMonitor(monitorIndex);
+
             string requester = RequesterName(session);
             string ticket = Json.GetString(session, "ticketRef") ?? "";
-            Log.Write("Session " + id + " is active for " + requester);
+            Log.Write(
+                "Session " + id + " is active for " + requester +
+                (monitorIndex < 0 ? " (primary monitor)" : " (monitor " + (monitorIndex + 1) + ")"));
 
             // Start sharing first. Tray/UI updates must never be able to stop a
             // session from streaming; a long ticket ref used to throw here and
@@ -814,6 +851,8 @@ namespace SupportIQ
         {
             long id = Interlocked.Exchange(ref _activeSessionId, 0);
             if (id == 0) return;
+            _monitorIndex = -1;
+            ScreenInjector.SetMonitor(-1);
             SetTrayText("SupportIQ Agent");
             Ui(delegate
             {
@@ -841,7 +880,7 @@ namespace SupportIQ
             }
             _bar = new ActiveBarForm(requester, StopSession);
             _bar.Show();
-            _bar.PositionAtTop();
+            _bar.PositionAtTop(_monitorIndex);
         }
 
         /// <summary>
@@ -869,7 +908,7 @@ namespace SupportIQ
             // from capture. Try once per session instead.
             if (_privacyUnavailable) return;
 
-            PrivacyScreenForm screen = new PrivacyScreenForm(requester);
+            PrivacyScreenForm screen = new PrivacyScreenForm(requester, _monitorIndex);
             bool excluded = false;
             try
             {
@@ -934,7 +973,7 @@ namespace SupportIQ
                 Stopwatch watch = Stopwatch.StartNew();
                 try
                 {
-                    CapturedFrame frame = ScreenCapture.Capture(MaxFrameWidth, _privacyActive);
+                    CapturedFrame frame = ScreenCapture.Capture(MaxFrameWidth, _privacyActive, _monitorIndex);
                     if (frame != null)
                     {
                         using (frame)
@@ -1448,10 +1487,12 @@ namespace SupportIQ
             }
         }
 
-        public void PositionAtTop()
+        public void PositionAtTop(int monitorIndex)
         {
-            Rectangle screen = Screen.PrimaryScreen.Bounds;
-            Location = new Point(Math.Max(0, (screen.Width - Width) / 2), 12);
+            // Keep the red Stop sharing bar on the display being shared, so a
+            // multi-monitor customer sees it without looking at the other one.
+            Rectangle screen = Monitors.BoundsFor(monitorIndex);
+            Location = new Point(screen.Left + Math.Max(0, (screen.Width - Width) / 2), screen.Top + 12);
         }
     }
 }

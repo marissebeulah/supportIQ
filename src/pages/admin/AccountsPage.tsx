@@ -18,9 +18,10 @@ import {
   UserX,
 } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
 import { useApi, useRealtime, useTitle } from "../../lib/hooks";
 import { formatMinutes, relativeTime } from "../../lib/format";
-import type { AdminAgent, AdminCustomerAccount, AdminCustomerDetail, PasswordResetRequest } from "../../lib/types";
+import type { AdminAccount, AdminAgent, AdminCustomerAccount, AdminCustomerDetail, PasswordResetRequest } from "../../lib/types";
 import {
   AnimatedNumber,
   Avatar,
@@ -41,10 +42,16 @@ import { useToast } from "../../components/toast";
 
 // ---- types ----
 
-type Tab = "it" | "customers";
+type Tab = "it" | "admins" | "customers";
 
 type NewAgentForm = { name: string; email: string; title: string; password: string };
 const EMPTY_AGENT_FORM: NewAgentForm = { name: "", email: "", title: "", password: "" };
+
+type NewAdminForm = { name: string; email: string; password: string; confirm: string };
+const EMPTY_ADMIN_FORM: NewAdminForm = { name: "", email: "", password: "", confirm: "" };
+
+type AdminPasswordForm = { current: string; next: string; confirm: string };
+const EMPTY_ADMIN_PASSWORD_FORM: AdminPasswordForm = { current: "", next: "", confirm: "" };
 
 type ResetForm = { password: string; confirm: string };
 const EMPTY_RESET_FORM: ResetForm = { password: "", confirm: "" };
@@ -71,11 +78,17 @@ const EMPTY_CREATE: CustomerCreateForm = { name: "", email: "", company: "", pas
 export default function AccountsPage() {
   useTitle("Accounts");
   const { toast } = useToast();
+  const { user } = useAuth();
   const [tab, setTab] = useState<Tab>("it");
 
   // ---- IT staff data ----
   const teamQuery = useApi<{ agents: AdminAgent[] }>(() =>
     api.get<{ agents: AdminAgent[] }>("/api/admin/team"),
+  );
+
+  // ---- Admin accounts data ----
+  const adminsQuery = useApi<{ admins: AdminAccount[] }>(() =>
+    api.get<{ admins: AdminAccount[] }>("/api/admin/admins"),
   );
 
   // ---- Customers data ----
@@ -90,11 +103,13 @@ export default function AccountsPage() {
 
   useRealtime(() => {
     teamQuery.reload();
+    adminsQuery.reload();
     customersQuery.reload();
     resetsQuery.reload();
   });
 
   const agents = teamQuery.data?.agents ?? [];
+  const admins = adminsQuery.data?.admins ?? [];
   const customers = customersQuery.data?.customers ?? [];
   const pendingResets = resetsQuery.data?.pending ?? [];
 
@@ -128,6 +143,85 @@ export default function AccountsPage() {
       setAddError(errorMessage(error));
     } finally {
       setAddSaving(false);
+    }
+  };
+
+  // ---- Admins: Add admin modal ----
+  const [addingAdmin, setAddingAdmin] = useState(false);
+  const [adminSaving, setAdminSaving] = useState(false);
+  const [adminForm, setAdminForm] = useState<NewAdminForm>(EMPTY_ADMIN_FORM);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
+  const updateAdminField = (field: keyof NewAdminForm, value: string) => {
+    setAdminForm((form) => ({ ...form, [field]: value }));
+  };
+
+  const createAdmin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (adminSaving) return;
+    if (adminForm.password !== adminForm.confirm) {
+      setAdminError("Passwords do not match.");
+      return;
+    }
+    setAdminSaving(true);
+    setAdminError(null);
+    try {
+      const response = await api.post<{ admin: AdminAccount }>("/api/admin/admins", {
+        name: adminForm.name.trim(),
+        email: adminForm.email.trim(),
+        password: adminForm.password,
+      });
+      setAddingAdmin(false);
+      setAdminForm(EMPTY_ADMIN_FORM);
+      adminsQuery.reload();
+      toast(`${response.admin.name} added as an administrator.`);
+    } catch (error) {
+      setAdminError(errorMessage(error));
+    } finally {
+      setAdminSaving(false);
+    }
+  };
+
+  // ---- Admins: Change own password ----
+  const [changingOwnPassword, setChangingOwnPassword] = useState(false);
+  const [ownPasswordSaving, setOwnPasswordSaving] = useState(false);
+  const [ownPasswordForm, setOwnPasswordForm] = useState<AdminPasswordForm>(EMPTY_ADMIN_PASSWORD_FORM);
+  const [ownPasswordError, setOwnPasswordError] = useState<string | null>(null);
+
+  const openOwnPassword = () => {
+    setOwnPasswordForm(EMPTY_ADMIN_PASSWORD_FORM);
+    setOwnPasswordError(null);
+    setChangingOwnPassword(true);
+  };
+
+  const closeOwnPassword = () => {
+    if (ownPasswordSaving) return;
+    setChangingOwnPassword(false);
+    setOwnPasswordForm(EMPTY_ADMIN_PASSWORD_FORM);
+    setOwnPasswordError(null);
+  };
+
+  const changeOwnPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (ownPasswordSaving) return;
+    if (ownPasswordForm.next !== ownPasswordForm.confirm) {
+      setOwnPasswordError("New passwords do not match.");
+      return;
+    }
+    setOwnPasswordSaving(true);
+    setOwnPasswordError(null);
+    try {
+      await api.post("/api/auth/change-password", {
+        currentPassword: ownPasswordForm.current,
+        newPassword: ownPasswordForm.next,
+      });
+      setChangingOwnPassword(false);
+      setOwnPasswordForm(EMPTY_ADMIN_PASSWORD_FORM);
+      toast("Your password has been updated. Other sessions were signed out.", "info");
+    } catch (error) {
+      setOwnPasswordError(errorMessage(error));
+    } finally {
+      setOwnPasswordSaving(false);
     }
   };
 
@@ -316,19 +410,28 @@ export default function AccountsPage() {
     }
   };
 
-  const loading = tab === "it" ? (teamQuery.loading && !teamQuery.data) : (customersQuery.loading && !customersQuery.data);
+  const loading =
+    tab === "it"
+      ? teamQuery.loading && !teamQuery.data
+      : tab === "admins"
+        ? adminsQuery.loading && !adminsQuery.data
+        : customersQuery.loading && !customersQuery.data;
 
   return (
     <>
       <PageHead
         eyebrow="Admin monitoring"
         title="Accounts"
-        description="Manage IT staff accounts and customer accounts in one place."
+        description="Manage customer, IT staff, and administrator accounts in one place."
         actions={
           <>
             {tab === "it" ? (
               <Button onClick={() => { setAddError(null); setAdding(true); }}>
                 <UserPlus size={15} /> Add IT member
+              </Button>
+            ) : tab === "admins" ? (
+              <Button onClick={() => { setAdminForm(EMPTY_ADMIN_FORM); setAdminError(null); setAddingAdmin(true); }}>
+                <ShieldCheck size={15} /> Add admin
               </Button>
             ) : (
               <Button onClick={() => { setCreateForm(EMPTY_CREATE); setCreateError(null); setCreating(true); }}>
@@ -337,8 +440,8 @@ export default function AccountsPage() {
             )}
             <Button
               variant="secondary"
-              onClick={() => { teamQuery.reload(); customersQuery.reload(); resetsQuery.reload(); }}
-              loading={teamQuery.loading || customersQuery.loading}
+              onClick={() => { teamQuery.reload(); adminsQuery.reload(); customersQuery.reload(); resetsQuery.reload(); }}
+              loading={teamQuery.loading || adminsQuery.loading || customersQuery.loading}
             >
               <RefreshCw size={15} /> Refresh
             </Button>
@@ -383,6 +486,16 @@ export default function AccountsPage() {
         >
           <Users size={15} /> IT staff
           <span className="tab-count">{teamQuery.data ? agents.length : "–"}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "admins"}
+          className={`tab-btn ${tab === "admins" ? "is-active" : ""}`.trim()}
+          onClick={() => setTab("admins")}
+        >
+          <ShieldCheck size={15} /> Admins
+          <span className="tab-count">{adminsQuery.data ? admins.length : "–"}</span>
         </button>
         <button
           type="button"
@@ -479,6 +592,95 @@ export default function AccountsPage() {
               action={
                 <Button size="sm" onClick={() => { setAddError(null); setAdding(true); }}>
                   <Plus size={14} /> Add IT member
+                </Button>
+              }
+            />
+          </Card>
+        )
+      )}
+
+      {/* ---- ADMINS TAB ---- */}
+      {tab === "admins" && (
+        loading ? (
+          <Spinner label="Loading administrators…" />
+        ) : admins.length ? (
+          <>
+          <Card>
+            <div className="table-wrap">
+              <table className="table admin-accounts-table">
+                <thead>
+                  <tr>
+                    <th>Administrator</th>
+                    <th>Status</th>
+                    <th>Added</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {admins.map((admin) => {
+                    const isSelf = user?.id === admin.id;
+                    return (
+                      <tr key={admin.id}>
+                        <td>
+                          <div className="row" style={{ gap: 10, flexWrap: "nowrap" }}>
+                            <Avatar name={admin.name} size="sm" />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="cell-title">
+                                {admin.name}
+                                {isSelf ? (
+                                  <span className="badge badge-approved" style={{ marginLeft: 6, verticalAlign: "middle" }}>
+                                    You
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="cell-sub">{admin.email}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          {admin.active ? (
+                            <span className="badge badge-approved">
+                              <CheckCircle size={11} /> Active
+                            </span>
+                          ) : (
+                            <span className="badge badge-late">
+                              <UserX size={11} /> Deactivated
+                            </span>
+                          )}
+                        </td>
+                        <td className="muted">
+                          {new Date(admin.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
+                        </td>
+                        <td>
+                          {isSelf ? (
+                            <Button variant="ghost" size="sm" onClick={openOwnPassword}>
+                              <KeyRound size={13} /> Edit password
+                            </Button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+          <p className="small muted admin-password-note">
+            You can only change the password for your own signed-in administrator account.
+          </p>
+          </>
+        ) : (
+          <Card>
+            <EmptyState
+              icon={ShieldCheck}
+              title="No administrators yet"
+              body="Add an administrator to manage accounts, automation, and organization-wide settings."
+              action={
+                <Button
+                  size="sm"
+                  onClick={() => { setAdminForm(EMPTY_ADMIN_FORM); setAdminError(null); setAddingAdmin(true); }}
+                >
+                  <Plus size={14} /> Add admin
                 </Button>
               }
             />
@@ -716,6 +918,135 @@ export default function AccountsPage() {
             <input id="new-agent-password" className="input" type="password" value={addForm.password} onChange={(e) => updateAddField("password", e.target.value)} minLength={8} maxLength={128} autoComplete="new-password" required />
           </Field>
           {addError ? <ErrorNote message={addError} /> : null}
+        </form>
+      </Modal>
+
+      {/* ---- Admins: Add admin modal ---- */}
+      <Modal
+        open={addingAdmin}
+        onClose={() => { if (!adminSaving) setAddingAdmin(false); }}
+        title="Add administrator"
+        description="Administrators can manage accounts, permissions, automation, and all support requests."
+        width={520}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAddingAdmin(false)} disabled={adminSaving}>Cancel</Button>
+            <Button type="submit" form="new-admin-form" loading={adminSaving}>
+              <ShieldCheck size={15} /> Create admin
+            </Button>
+          </>
+        }
+      >
+        <form id="new-admin-form" className="form-stack" onSubmit={createAdmin}>
+          <Field label="Full name" htmlFor="new-admin-name">
+            <input
+              id="new-admin-name"
+              className="input"
+              value={adminForm.name}
+              onChange={(event) => updateAdminField("name", event.target.value)}
+              minLength={2}
+              maxLength={80}
+              autoComplete="name"
+              required
+            />
+          </Field>
+          <Field label="Email" htmlFor="new-admin-email" hint="This is the address they will use to sign in.">
+            <input
+              id="new-admin-email"
+              className="input"
+              type="email"
+              value={adminForm.email}
+              onChange={(event) => updateAdminField("email", event.target.value)}
+              maxLength={254}
+              autoComplete="email"
+              required
+            />
+          </Field>
+          <Field label="Initial password" htmlFor="new-admin-password" hint="Use 8 to 128 characters.">
+            <input
+              id="new-admin-password"
+              className="input"
+              type="password"
+              value={adminForm.password}
+              onChange={(event) => updateAdminField("password", event.target.value)}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+          <Field label="Confirm password" htmlFor="new-admin-confirm">
+            <input
+              id="new-admin-confirm"
+              className="input"
+              type="password"
+              value={adminForm.confirm}
+              onChange={(event) => updateAdminField("confirm", event.target.value)}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+          {adminError ? <ErrorNote message={adminError} /> : null}
+        </form>
+      </Modal>
+
+      {/* ---- Admins: Change own password modal ---- */}
+      <Modal
+        open={changingOwnPassword}
+        onClose={closeOwnPassword}
+        title="Edit your password"
+        description="This only changes the password for your signed-in administrator account."
+        width={480}
+        footer={
+          <>
+            <Button variant="secondary" onClick={closeOwnPassword} disabled={ownPasswordSaving}>Cancel</Button>
+            <Button type="submit" form="admin-own-password-form" loading={ownPasswordSaving}>
+              <KeyRound size={15} /> Update password
+            </Button>
+          </>
+        }
+      >
+        <form id="admin-own-password-form" className="form-stack" onSubmit={changeOwnPassword}>
+          <Field label="Current password" htmlFor="admin-current-password">
+            <input
+              id="admin-current-password"
+              className="input"
+              type="password"
+              value={ownPasswordForm.current}
+              onChange={(event) => setOwnPasswordForm((form) => ({ ...form, current: event.target.value }))}
+              autoComplete="current-password"
+              required
+            />
+          </Field>
+          <Field label="New password" htmlFor="admin-new-password" hint="Use 8 to 128 characters. Other signed-in sessions will be signed out.">
+            <input
+              id="admin-new-password"
+              className="input"
+              type="password"
+              value={ownPasswordForm.next}
+              onChange={(event) => setOwnPasswordForm((form) => ({ ...form, next: event.target.value }))}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+          <Field label="Confirm new password" htmlFor="admin-confirm-password">
+            <input
+              id="admin-confirm-password"
+              className="input"
+              type="password"
+              value={ownPasswordForm.confirm}
+              onChange={(event) => setOwnPasswordForm((form) => ({ ...form, confirm: event.target.value }))}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+          {ownPasswordError ? <ErrorNote message={ownPasswordError} /> : null}
         </form>
       </Modal>
 

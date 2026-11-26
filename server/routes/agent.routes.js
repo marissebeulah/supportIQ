@@ -16,18 +16,32 @@ import {
   hashSecret,
   listOpenSessionsForCustomer,
   normalizePairingCode,
+  parseMonitors,
   randomToken,
   serializeDevice,
   serializeSession,
   agentServerUrl,
   agentFallbackServerUrl,
 } from "../remote-sessions.js";
-import { notifyUser, setFrame, setInputBlocked, takeInput, waitForUser } from "../remote-hub.js";
+import {
+  notifyUser,
+  setFrame,
+  setInputBlocked,
+  takeInput,
+  takeMonitorRequest,
+  waitForUser,
+} from "../remote-hub.js";
 
 const router = express.Router();
 
 const AGENT_EXE = path.resolve(process.cwd(), "agent", "build", "SupportIQ-Agent.exe");
-export const AGENT_VERSION = "1.0.8";
+const AGENT_SETUP_EXE = path.resolve(
+  process.cwd(),
+  "agent",
+  "build",
+  "SupportIQ-Agent-Setup.exe",
+);
+export const AGENT_VERSION = "1.0.9";
 let buildCache = { mtimeMs: 0, size: 0, sha256: null };
 
 /** Current agent build metadata; the hash lets the installed agent self-update. */
@@ -68,6 +82,17 @@ const lastFrameWrite = new Map();
 
 /* --------------------------------------------------------------- Agent auth */
 
+/** Displays the agent reports on every request, base64-encoded JSON. */
+function reportedMonitors(req) {
+  const header = String(req.headers["x-agent-monitors"] || "").trim();
+  if (!header) return null;
+  try {
+    return parseMonitors(Buffer.from(header, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
 function requireAgent(req, res, next) {
   const header = String(req.headers.authorization || "");
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -89,6 +114,16 @@ function requireAgent(req, res, next) {
   db.prepare(
     "UPDATE agent_devices SET last_seen_at = ?, agent_version = COALESCE(?, agent_version) WHERE id = ?",
   ).run(nowIso(), reportedVersion || null, row.id);
+  // Multi-monitor PCs: keep the setup panel's display list current without an
+  // extra round trip. Only write when it actually changed.
+  const monitors = reportedMonitors(req);
+  if (monitors && monitors.length > 0) {
+    const serialized = JSON.stringify(monitors);
+    if (serialized !== row.monitors) {
+      db.prepare("UPDATE agent_devices SET monitors = ? WHERE id = ?").run(serialized, row.id);
+      row.monitors = serialized;
+    }
+  }
   req.agent = row;
   next();
 }
@@ -163,6 +198,8 @@ router.post(
     const name = String(req.body?.deviceName ?? "").trim().slice(0, 64) || "Windows PC";
     const platform = String(req.body?.platform ?? "windows").trim().slice(0, 16) || "windows";
     const version = String(req.body?.agentVersion ?? "").trim().slice(0, 24) || null;
+    const monitors = parseMonitors(req.body?.monitors);
+    const monitorsJson = monitors.length > 0 ? JSON.stringify(monitors) : null;
     const token = randomToken(32);
     const now = nowIso();
 
@@ -189,9 +226,10 @@ router.post(
         deviceId = existing[0].id;
         db.prepare(
           `UPDATE agent_devices
-           SET token_hash = ?, agent_version = COALESCE(?, agent_version), last_seen_at = ?
+           SET token_hash = ?, agent_version = COALESCE(?, agent_version), last_seen_at = ?,
+             monitors = COALESCE(?, monitors)
            WHERE id = ?`,
-        ).run(hashSecret(token), version, now, deviceId);
+        ).run(hashSecret(token), version, now, monitorsJson, deviceId);
         for (const duplicate of existing.slice(1)) {
           db.prepare("UPDATE agent_devices SET revoked_at = ? WHERE id = ?").run(now, duplicate.id);
         }
@@ -199,10 +237,10 @@ router.post(
         const info = db
           .prepare(
             `INSERT INTO agent_devices
-              (user_id, name, platform, agent_version, token_hash, created_at, last_seen_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              (user_id, name, platform, agent_version, monitors, token_hash, created_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(user.id, name, platform, version, hashSecret(token), now, now);
+          .run(user.id, name, platform, version, monitorsJson, hashSecret(token), now, now);
         deviceId = Number(info.lastInsertRowid);
       }
       db.exec("COMMIT");
@@ -345,6 +383,8 @@ function buildPoll(agent, sessionId, fallbackServerUrl) {
     commands,
     // The agent stores this so it can reconnect if the host's IP changes.
     fallbackServerUrl: fallbackServerUrl ?? null,
+    // Remote setup asked for a fresh display list.
+    detectMonitors: takeMonitorRequest(agent.id),
     serverTime: nowIso(),
   };
 }
@@ -359,6 +399,7 @@ function buildPoll(agent, sessionId, fallbackServerUrl) {
  * longer active, is what should actually wake it.
  */
 function pollHasWork(payload, trackedSessionId) {
+  if (payload.detectMonitors) return true;
   if (payload.commands.length > 0) return true;
   // Tell the agent immediately when its session ends or changes state.
   if (payload.session && payload.session.status !== "active") return true;
@@ -618,6 +659,17 @@ function installerScript(serverUrl, code) {
   ].join("\r\n");
 }
 
+/**
+ * The setup reads the pairing details from its own filename:
+ *   SupportIQ-Agent-Setup-<hex(server URL)>-<CODE>.exe
+ * Keeping them in the name (instead of appending bytes) means the file the
+ * customer downloads is byte-for-byte the signed build.
+ */
+export function setupFileName(serverUrl, code) {
+  const encoded = Buffer.from(serverUrl, "utf8").toString("hex");
+  return `SupportIQ-Agent-Setup-${encoded}-${code}.exe`;
+}
+
 /** Personalised one-click Windows installer for the signed-in customer. */
 router.get("/installer", requireAuth, (req, res) => {
   if (req.user.role !== "customer") {
@@ -639,6 +691,12 @@ router.get("/installer", requireAuth, (req, res) => {
   if (!fs.existsSync(AGENT_EXE)) {
     return fail(res, 404, "The Windows agent build isn't available yet. Run npm run build:agent.");
   }
+  // The compiled setup carries the SupportIQ logo and a real Add/Remove entry.
+  if (fs.existsSync(AGENT_SETUP_EXE)) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.download(AGENT_SETUP_EXE, setupFileName(agentServerUrl(req), normalized));
+  }
+  // Fallback for development builds that skipped npm run build:installer.
   const script = installerScript(agentServerUrl(req), normalized);
   res.setHeader("Content-Type", "application/octet-stream");
   res.setHeader("Content-Disposition", 'attachment; filename="SupportIQ-Agent-Setup.cmd"');

@@ -310,6 +310,8 @@ CREATE TABLE IF NOT EXISTS remote_sessions (
   customer_id INTEGER NOT NULL REFERENCES users(id),
   device_id TEXT,
   agent_device_id INTEGER,
+  -- Which of the paired PC's monitors this session shares (0-based).
+  monitor_index INTEGER,
   status TEXT NOT NULL DEFAULT 'requested'
     CHECK (status IN ('requested', 'ready', 'active', 'ended', 'declined', 'expired')),
   created_at TEXT NOT NULL,
@@ -342,6 +344,8 @@ CREATE TABLE IF NOT EXISTS agent_devices (
   name TEXT NOT NULL,
   platform TEXT NOT NULL DEFAULT 'windows',
   agent_version TEXT,
+  -- JSON array of displays reported by the agent (index, name, bounds).
+  monitors TEXT,
   token_hash TEXT NOT NULL UNIQUE,
   unattended_enabled INTEGER NOT NULL DEFAULT 0,
   unattended_password_hash TEXT,
@@ -440,6 +444,8 @@ for (const [column, def] of [
 // native-agent columns in place so existing databases keep their history.
 for (const [column, def] of [
   ["agent_device_id", "INTEGER"],
+  // A multi-monitor PC shares the display the technician picked in remote setup.
+  ["monitor_index", "INTEGER"],
   ["approved_at", "TEXT"],
   ["ended_reason", "TEXT"],
   ["started_with", "TEXT"],
@@ -501,6 +507,8 @@ for (const [column, def] of [
   ["unattended_enabled", "INTEGER NOT NULL DEFAULT 0"],
   ["unattended_password_hash", "TEXT"],
   ["unattended_updated_at", "TEXT"],
+  // Detected displays, so IT can pick which monitor to share.
+  ["monitors", "TEXT"],
 ]) {
   const columns = db.prepare("PRAGMA table_info(agent_devices)").all();
   if (!columns.some((entry) => entry.name === column)) {

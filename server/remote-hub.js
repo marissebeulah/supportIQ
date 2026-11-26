@@ -15,6 +15,8 @@ const frameWaiters = new Map();
 const pointers = new Map();
 // Session ids where the agent reported that Windows refused its injected input.
 const inputBlocked = new Map();
+// Paired devices that should re-detect their displays on the next poll.
+const monitorRequests = new Set();
 
 export function setFrame(sessionId, buffer, meta = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_FRAME_BYTES) {
@@ -64,6 +66,16 @@ export function waitForFrame(sessionId, timeoutMs = 500) {
     timer = setTimeout(finish, Math.max(0, timeoutMs));
     if (timer.unref) timer.unref();
   });
+}
+
+/** Asks one paired PC to re-detect its displays on its next poll. */
+export function requestMonitors(deviceId) {
+  if (deviceId) monitorRequests.add(deviceId);
+}
+
+/** True once, so a detection request is delivered exactly one time. */
+export function takeMonitorRequest(deviceId) {
+  return monitorRequests.delete(deviceId);
 }
 
 export function getFrame(sessionId) {

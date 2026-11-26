@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --test --test-concurrency=1",
     "build:agent": "node scripts/build-agent.mjs",
+    "build:installer": "node scripts/build-installer.mjs",
     "install:agent": "node scripts/install-agent.mjs",
     "start": "node server/index.js",
     "sync": "node scripts/sync.mjs",

@@ -214,7 +214,7 @@ namespace SupportIQ
         /// </summary>
         public bool CaptureExcluded { get; private set; }
 
-        public PrivacyScreenForm(string requester)
+        public PrivacyScreenForm(string requester, int monitorIndex)
         {
             _requester = string.IsNullOrEmpty(requester) ? "IT support" : requester;
 
@@ -222,7 +222,9 @@ namespace SupportIQ
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Bounds = Screen.PrimaryScreen.Bounds;
+            // Cover the display the technician is working on, so privacy mode
+            // still hides their work on a multi-monitor PC.
+            Bounds = Monitors.BoundsFor(monitorIndex);
             BackColor = Color.Black;
             // Every paint blits a complete frame, so the extra WinForms
             // back-buffer copy only costs CPU and adds nothing.

@@ -54,6 +54,7 @@ namespace SupportIQ
         public Dictionary<string, object> Session;
         public List<InputCommand> Commands = new List<InputCommand>();
         public string FallbackServerUrl = "";
+        public bool DetectMonitors;
     }
 
     /// <summary>Small JSON helpers shared by the agent windows and the API client.</summary>
@@ -119,7 +120,7 @@ namespace SupportIQ
     /// <summary>HTTP client for the SupportIQ API. All calls are synchronous.</summary>
     internal sealed class AgentApi
     {
-        public const string Version = "1.0.8";
+        public const string Version = "1.0.9";
         private static bool _tlsConfigured;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly string _server;
@@ -177,6 +178,10 @@ namespace SupportIQ
             request.AllowAutoRedirect = false;
             request.UserAgent = "SupportIQ-Agent/" + Version;
             request.Headers["X-Agent-Version"] = Version;
+            // Every request carries the current display list so the portal's
+            // remote setup can show multi-monitor PCs without another call.
+            string monitors = Monitors.Header();
+            if (monitors.Length > 0) request.Headers["X-Agent-Monitors"] = monitors;
             request.Accept = "application/json";
             if (_token.Length > 0) request.Headers["Authorization"] = "Bearer " + _token;
             return request;
@@ -237,6 +242,7 @@ namespace SupportIQ
             payload["deviceName"] = deviceName;
             payload["platform"] = "windows";
             payload["agentVersion"] = Version;
+            payload["monitors"] = Monitors.JsonList();
             HttpWebRequest request = CreateRequest("POST", "/api/agent/pair", 20000);
             string text = Send(request, Encoding.UTF8.GetBytes(_json.Serialize(payload)), "application/json");
 
@@ -274,6 +280,7 @@ namespace SupportIQ
             }
             result.Session = Json.AsDict(Get(root, "session"));
             result.FallbackServerUrl = Json.GetString(root, "fallbackServerUrl") ?? "";
+            result.DetectMonitors = Json.GetBool(root, "detectMonitors");
             foreach (object item in Json.AsArray(Get(root, "commands")))
             {
                 Dictionary<string, object> entry = Json.AsDict(item);

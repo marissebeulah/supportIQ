@@ -9,6 +9,43 @@ export const ACTIVE_TTL_MS = 2 * 60 * 60 * 1000;
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const OPEN_STATUSES = ["requested", "ready", "active"];
 
+const MAX_MONITORS = 16;
+
+/**
+ * Normalises the display list an agent reports. Monitors arrive as a JSON
+ * string from the database or as an array from the pairing request; anything
+ * malformed is dropped rather than trusted into the UI.
+ */
+export function parseMonitors(value) {
+  let list = value;
+  if (typeof value === "string") {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const monitors = [];
+  list.slice(0, MAX_MONITORS).forEach((entry, position) => {
+    if (!entry || typeof entry !== "object") return;
+    const width = Math.round(Number(entry.width));
+    const height = Math.round(Number(entry.height));
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    const rawIndex = Number(entry.index);
+    monitors.push({
+      index: Number.isInteger(rawIndex) && rawIndex >= 0 ? rawIndex : position,
+      name: String(entry.name ?? "").trim().slice(0, 64) || `Display ${position + 1}`,
+      primary: entry.primary === true,
+      x: Math.round(Number(entry.x)) || 0,
+      y: Math.round(Number(entry.y)) || 0,
+      width: Math.min(16384, width),
+      height: Math.min(16384, height),
+    });
+  });
+  return monitors;
+}
+
 const sessionSelect = `
   SELECT r.*, t.ref AS ticket_ref,
     requester.name AS requester_name, requester.role AS requester_role,
@@ -75,6 +112,11 @@ export function serializeSession(row) {
     agent: row.agent_device_id
       ? { id: row.agent_device_id, name: row.agent_name ?? "Paired PC" }
       : null,
+    // Which display the agent shares; null means its primary monitor.
+    monitorIndex:
+      row.monitor_index === null || row.monitor_index === undefined
+        ? null
+        : Number(row.monitor_index),
     customerPaired: Boolean(row.customer_paired),
     createdAt: row.created_at,
     readyAt: row.ready_at ?? null,
@@ -122,6 +164,7 @@ export function serializeDevice(row) {
     name: row.name,
     platform: row.platform,
     agentVersion: row.agent_version ?? null,
+    monitors: parseMonitors(row.monitors),
     unattendedEnabled: Number(row.unattended_enabled) === 1,
     unattendedUpdatedAt: row.unattended_updated_at ?? null,
     createdAt: row.created_at,

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ComponentType, type ReactNode, type SelectHTMLAttributes } from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Star, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useCountUp } from "../lib/hooks";
@@ -610,9 +611,19 @@ export function Modal({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  // Keep the page behind the sheet from scrolling while it is open.
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [open]);
+
   if (!open && !visible) return null;
 
-  return (
+  return createPortal(
     <div
       className={`modal-backdrop ${open ? "" : "is-closing"}`.trim()}
       role="presentation"
@@ -633,7 +644,8 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer ? <footer className="modal-foot">{footer}</footer> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

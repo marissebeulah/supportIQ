@@ -11,13 +11,38 @@ The server side already exists in `server/routes/agent.routes.js` and
 ## Build and install
 
 ```bash
-npm run build:agent   # compile only -> agent/build/SupportIQ-Agent.exe
-npm run install:agent # build, install, and restart the tray app
+npm run build:agent     # compile only -> agent/build/SupportIQ-Agent.exe
+npm run build:installer # compile + Inno Setup -> agent/build/SupportIQ-Agent-Setup.exe
+npm run install:agent   # build, install, and restart the tray app
 ```
 
 This compiles `agent/src/*.cs` with the .NET Framework compiler bundled with
 Windows (`csc.exe`). No .NET SDK or admin rights are needed. The portal serves
 that file from `/api/agent/download` once it exists.
+
+`build:installer` wraps the exe in an Inno Setup installer (requires Inno Setup
+6 or 7, or `INNO_SETUP_ISCC` pointing at `ISCC.exe`). The portal hands that setup
+file to the customer from `/api/agent/installer` under a name that carries the
+pairing server (hex-encoded) and code:
+`SupportIQ-Agent-Setup-<hex(server)>-<CODE>.exe`. The installer reads them from
+its own filename, so setup starts the agent already paired. Keeping the details
+in the name leaves the signed exe untouched, unlike a payload appended to it.
+The SupportIQ logo is compiled into both exes from `agent/assets/supportiq.ico`,
+and the setup wizard uses the matching `wizard-large.bmp` / `wizard-small.bmp`.
+Regenerate all three from `public/favicon.svg` with
+`node scripts/make-icon.mjs`.
+
+## Code signing
+
+Set `SUPPORTIQ_SIGN_PFX` to a `.pfx` and `SUPPORTIQ_SIGN_PASSWORD` to its
+password before building; both `build:agent` and `build:installer` then sign
+their output with Windows' Authenticode support. `SUPPORTIQ_SIGN_TIMESTAMP`
+overrides the timestamp server, and an empty value skips timestamping.
+
+A CA-issued certificate (OV/EV or a cloud signing service) is what gives the
+file a trusted publisher and builds SmartScreen reputation. A self-signed
+certificate only proves the file was not changed; Windows still warns. No
+certificate is stored in this repository.
 
 `install:agent` copies it to `%LOCALAPPDATA%\Programs\SupportIQ`, refreshes the
 Start Menu shortcut, stops any running agent, and starts the installed copy with
@@ -53,9 +78,14 @@ The device token is stored in `%APPDATA%\SupportIQ\agent.json`. Diagnostics go t
 - IT requests a remote session for a request they can access.
 - The agent long-polls the API and shows a topmost **Allow / Don't allow**
   prompt. Nothing is shared until the customer clicks Allow.
-- While active, the agent captures the primary screen at up to ~9 fps (JPEG,
-  downscaled to 1600 px wide) and posts frames to the API. The technician's
-  browser reads them from `/api/remote-sessions/:id/frame`.
+- The agent detects every display on the PC (`Screen.AllScreens`) and reports
+  it to the API on pairing and on each poll. Remote setup shows the list so IT
+  can pick which monitor a multi-monitor session shares.
+- While active, the agent captures the selected display (the primary screen by
+  default) at up to ~9 fps (JPEG, downscaled to 1600 px wide) and posts frames
+  to the API. The technician's browser reads them from
+  `/api/remote-sessions/:id/frame`. Mouse input is mapped to that monitor's
+  bounds, so a secondary display is fully controllable.
 - Technician mouse/keyboard events are queued by the API and applied by the
   agent with `SendInput`.
 - The technician can switch on **Privacy mode** from the viewer. The customer's
@@ -73,7 +103,8 @@ when the session ends. They are never written to the database or disk.
 
 ## Limitations
 
-- **Primary monitor only.** Multi-monitor setups share the primary display.
+- **One monitor at a time.** Multi-monitor PCs share the display chosen in
+  remote setup; switch it by starting a new session with another display.
 - **Privacy mode** relies on `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`,
   which needs Windows 10 version 2004 or later. On older builds the agent logs a
   warning and leaves the screen visible instead of blinding the technician.

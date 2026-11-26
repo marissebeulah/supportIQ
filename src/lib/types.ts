@@ -228,6 +228,14 @@ export interface AdminAgent {
   lateAssigned: number;
 }
 
+export interface AdminAccount {
+  id: number;
+  name: string;
+  email: string;
+  active: boolean;
+  createdAt: string;
+}
+
 export interface AdminCustomerAccount {
   id: number;
   name: string;
@@ -511,11 +519,23 @@ export type RemoteSessionStatus =
   | "declined"
   | "expired";
 
+export interface RemoteMonitor {
+  index: number;
+  name: string;
+  primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface RemoteAgentDevice {
   id: number;
   name: string;
   platform: string;
   agentVersion: string | null;
+  /** Displays the agent detected on that PC. */
+  monitors: RemoteMonitor[];
   unattendedEnabled: boolean;
   unattendedUpdatedAt: string | null;
   createdAt: string;
@@ -574,6 +594,8 @@ export interface RemoteSession {
   requestedBy: CallPerson;
   customer: CallPerson;
   agent: { id: number; name: string } | null;
+  /** Display this session shares; null means the PC's primary monitor. */
+  monitorIndex: number | null;
   customerPaired: boolean;
   createdAt: string;
   readyAt: string | null;

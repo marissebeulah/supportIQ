@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -50,6 +51,9 @@ namespace SupportIQ
                         Log.Write("Fatal error: " + error.ExceptionObject);
                     };
                     NativeMethods.SetProcessDPIAware();
+                    // Detect displays before the first poll so IT can pick which
+                    // monitor a multi-monitor PC shares.
+                    Monitors.Initialize();
                     // Privacy mode blanks the system pointer while it is up. A crash
                     // during a session would leave the customer without a mouse
                     // pointer, so every start puts the normal cursors back.
@@ -195,6 +199,29 @@ namespace SupportIQ
             {
                 // Protocol registration needs no admin rights but can be blocked by policy.
             }
+        }
+    }
+
+    /// <summary>
+    /// The SupportIQ logo embedded in the exe. Windows shows it in Explorer, the
+    /// taskbar, and the tray; the build passes it to csc with /win32icon.
+    /// </summary>
+    internal static class BrandIcon
+    {
+        private static Icon _icon;
+
+        public static Icon Load()
+        {
+            if (_icon != null) return _icon;
+            try
+            {
+                _icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch
+            {
+                // Fall back to the stock icon if the resource can't be read.
+            }
+            return _icon ?? SystemIcons.Application;
         }
     }
 

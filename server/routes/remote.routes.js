@@ -8,6 +8,7 @@ import {
   isInputBlocked,
   notifyUser,
   queueInput,
+  requestMonitors,
   setPointer,
   waitForFrame,
 } from "../remote-hub.js";
@@ -23,6 +24,7 @@ import {
   getSessionRow,
   isParticipant,
   listSessionRowsForTicket,
+  parseMonitors,
   serializeDevice,
   serializeSession,
 } from "../remote-sessions.js";
@@ -59,6 +61,13 @@ function recordUnattendedFailure(key) {
 function parseId(value) {
   const id = Number(value);
   return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** 0-based display index; null means the agent's primary monitor. */
+function parseMonitorIndex(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const index = Number(value);
+  return Number.isInteger(index) && index >= 0 ? index : null;
 }
 
 function fail(res, status, message) {
@@ -157,6 +166,36 @@ router.get("/remote-sessions/ticket/:ticketId/devices", (req, res) => {
 });
 
 /**
+ * Asks a paired PC to re-check its displays right now. The agent reports the
+ * list on its next request, so the setup panel can refresh without waiting for
+ * the next background poll.
+ */
+router.post("/remote-sessions/ticket/:ticketId/devices/:deviceId/detect-monitors", (req, res) => {
+  const ticketId = parseId(req.params.ticketId);
+  const deviceId = parseId(req.params.deviceId);
+  if (!ticketId || !deviceId) return fail(res, 404, "Paired computer not found.");
+  const ticket = loadTicket(ticketId, req.user, res);
+  if (!ticket) return;
+  if (req.user.role === "customer") {
+    return fail(res, 403, "Only IT support can detect the customer's monitors.");
+  }
+  if (!ticket.customer_id) return fail(res, 400, "This request has no customer account.");
+
+  const device = db
+    .prepare(
+      `SELECT * FROM agent_devices
+       WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+    )
+    .get(deviceId, ticket.customer_id);
+  if (!device) return fail(res, 404, "That PC isn't paired to this customer.");
+
+  // Wakes the agent's long-poll and tells it to re-check its displays.
+  requestMonitors(device.id);
+  notifyUser(device.user_id);
+  return res.json({ device: serializeDevice(device), requested: true });
+});
+
+/**
  * The technician saves the connect-anytime password for one of this request's
  * customer PCs. After that they can start a session with that password without
  * the customer clicking Allow, while the agent keeps its visible red bar and
@@ -228,12 +267,14 @@ router.post("/remote-sessions", (req, res) => {
     return res.json({ remoteSession: serializeSession(getSessionRow(existing.id)), reused: true });
   }
 
+  const monitorIndex = parseMonitorIndex(req.body?.monitorIndex);
   const info = db
     .prepare(
-      `INSERT INTO remote_sessions (ticket_id, requested_by, customer_id, status, created_at, expires_at)
-       VALUES (?, ?, ?, 'requested', ?, ?)`,
+      `INSERT INTO remote_sessions
+        (ticket_id, requested_by, customer_id, monitor_index, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, 'requested', ?, ?)`,
     )
-    .run(ticketId, req.user.id, ticket.customer_id, nowIso(), expiresFromNow(REQUEST_TTL_MS));
+    .run(ticketId, req.user.id, ticket.customer_id, monitorIndex, nowIso(), expiresFromNow(REQUEST_TTL_MS));
   const row = getSessionRow(Number(info.lastInsertRowid));
   const session = serializeSession(row);
   publish("remote:requested", { sessionId: row.id, remoteSession: session }, audience(row));
@@ -260,6 +301,7 @@ router.post("/remote-sessions/unattended", (req, res) => {
 
   const deviceId = parseId(req.body?.deviceId);
   if (!deviceId) return fail(res, 400, "Choose the customer's PC.");
+  const requestedMonitor = parseMonitorIndex(req.body?.monitorIndex);
   const device = db
     .prepare(
       `SELECT * FROM agent_devices
@@ -269,6 +311,15 @@ router.post("/remote-sessions/unattended", (req, res) => {
   if (!device) return fail(res, 404, "That PC isn't paired to this customer.");
   if (Number(device.unattended_enabled) !== 1 || !device.unattended_password_hash) {
     return fail(res, 409, "Unattended access isn't turned on for that PC.");
+  }
+  const monitors = parseMonitors(device.monitors);
+  const monitorIndex = requestedMonitor;
+  if (
+    monitorIndex !== null &&
+    monitors.length > 0 &&
+    !monitors.some((monitor) => monitor.index === monitorIndex)
+  ) {
+    return fail(res, 400, "Choose one of the monitors detected on that PC.");
   }
 
   const attemptKey = `${device.id}:${req.user.id}`;
@@ -308,19 +359,30 @@ router.post("/remote-sessions/unattended", (req, res) => {
     db.prepare(
       `UPDATE remote_sessions
        SET status = 'active', approved_at = ?, started_at = ?, ready_at = COALESCE(ready_at, ?),
-         agent_device_id = ?, expires_at = ?, started_with = 'password'
+         agent_device_id = ?, monitor_index = ?, expires_at = ?, started_with = 'password'
        WHERE id = ? AND status IN ('requested', 'ready')`,
-    ).run(now, now, now, device.id, expiresAt, existing.id);
+    ).run(now, now, now, device.id, monitorIndex, expiresAt, existing.id);
     sessionId = existing.id;
   } else {
     const info = db
       .prepare(
         `INSERT INTO remote_sessions
-          (ticket_id, requested_by, customer_id, agent_device_id, status, created_at, ready_at,
-           approved_at, started_at, expires_at, started_with)
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, 'password')`,
+          (ticket_id, requested_by, customer_id, agent_device_id, monitor_index, status, created_at,
+           ready_at, approved_at, started_at, expires_at, started_with)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, 'password')`,
       )
-      .run(ticketId, req.user.id, ticket.customer_id, device.id, now, now, now, now, expiresAt);
+      .run(
+        ticketId,
+        req.user.id,
+        ticket.customer_id,
+        device.id,
+        monitorIndex,
+        now,
+        now,
+        now,
+        now,
+        expiresAt,
+      );
     sessionId = Number(info.lastInsertRowid);
   }
 

@@ -318,6 +318,64 @@ router.patch("/team/:id", (req, res) => {
   return res.json({ ok: true });
 });
 
+function adminAccountRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    active: Boolean(row.active),
+    createdAt: row.created_at,
+  };
+}
+
+router.get("/admins", (_req, res) => {
+  const admins = db
+    .prepare(
+      `SELECT id, name, email, active, created_at
+       FROM users
+       WHERE role = 'admin'
+       ORDER BY name COLLATE NOCASE, id`,
+    )
+    .all()
+    .map(adminAccountRow);
+  res.json({ admins });
+});
+
+router.post("/admins", (req, res) => {
+  const name = clean(req.body?.name, 80);
+  const email = String(req.body?.email ?? "").trim().toLowerCase();
+  const password = String(req.body?.password ?? "");
+
+  if (name.length < 2) return res.status(400).json({ error: "Enter a name with at least 2 characters." });
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Enter a valid email address." });
+  }
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({ error: "Use an initial password between 8 and 128 characters." });
+  }
+  if (db.prepare("SELECT id FROM users WHERE email = ?").get(email)) {
+    return res.status(409).json({ error: "An account with that email already exists." });
+  }
+
+  try {
+    const result = db
+      .prepare(
+        `INSERT INTO users (name, email, password_hash, role, active, created_at)
+         VALUES (?, ?, ?, 'admin', 1, ?)`,
+      )
+      .run(name, email, hashPassword(password), nowIso());
+    const admin = db
+      .prepare("SELECT id, name, email, active, created_at FROM users WHERE id = ?")
+      .get(Number(result.lastInsertRowid));
+    return res.status(201).json({ admin: adminAccountRow(admin) });
+  } catch (error) {
+    if (String(error?.code ?? "").includes("CONSTRAINT_UNIQUE")) {
+      return res.status(409).json({ error: "An account with that email already exists." });
+    }
+    throw error;
+  }
+});
+
 // Pending password resets count
 router.get("/password-resets", (_req, res) => {
   const pending = db.prepare("SELECT pr.id, pr.user_id, pr.created_at, u.name, u.email, u.role FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.used_at IS NULL ORDER BY pr.created_at DESC").all();

@@ -18,8 +18,9 @@ export function StaffTicketTable({
   if (!tickets.length) return <>{empty}</>;
 
   return (
-    <div className="table-wrap">
-      <table className="table">
+    <>
+      <div className="table-wrap staff-ticket-table">
+        <table className="table">
         <thead>
           <tr>
             <th>Request</th>
@@ -137,7 +138,102 @@ export function StaffTicketTable({
             );
           })}
         </tbody>
-      </table>
-    </div>
+        </table>
+      </div>
+
+      <div className="staff-ticket-cards">
+        {tickets.map((ticket) => {
+          const target = ticket.firstResponseAt ? ticket.resolveDueAt : ticket.responseDueAt;
+          const completed =
+            ticket.status === "resolved" || ticket.status === "closed"
+              ? (ticket.resolvedAt ?? ticket.closedAt)
+              : null;
+          const sla = dueStatus(target, completed);
+          return (
+            <button
+              key={ticket.id}
+              type="button"
+              className="staff-ticket-card"
+              onClick={() => onOpen(ticket)}
+            >
+              <span className="staff-ticket-card-top">
+                <span className="row-ref">{ticket.ref}</span>
+                {ticket.unreadCount > 0 ? <span className="unread-pill">{ticket.unreadCount}</span> : null}
+                {ticket.isFlagged ? (
+                  <span className="badge badge-flagged">
+                    <Flag size={10} /> Flagged
+                  </span>
+                ) : null}
+                {ticket.rejectedAt ? (
+                  <span className="badge badge-rejected">
+                    <CircleX size={10} /> Rejected
+                  </span>
+                ) : null}
+                {ticket.approvedAt ? (
+                  <span className="badge badge-approved">
+                    <CircleCheck size={10} /> Approved
+                  </span>
+                ) : null}
+                {ticket.adminHelpRequestedAt ? (
+                  <span className="badge badge-admin-help">
+                    <ShieldCheck size={10} /> Admin help
+                  </span>
+                ) : null}
+              </span>
+              <span className="staff-ticket-card-title">{ticket.subject}</span>
+              <span className="staff-ticket-card-sub">
+                <span>{ticket.category}</span>
+                <ProductPill product={ticket.product} />
+              </span>
+              <span className="staff-ticket-card-grid">
+                <span>
+                  <b>Customer</b>
+                  <span>{ticket.customer.name}</span>
+                </span>
+                <span>
+                  <b>Owner</b>
+                  <span>{ticket.assignee ? ticket.assignee.name : "Unassigned"}</span>
+                </span>
+                <span>
+                  <b>Priority</b>
+                  <span><PriorityPill priority={ticket.priority} /></span>
+                </span>
+                <span>
+                  <b>Status</b>
+                  <span><StatusPill status={ticket.status} /></span>
+                </span>
+                <span>
+                  <b>Service target</b>
+                  <span className={`sla-tag tone-${sla.tone}`}>
+                    {sla.tone === "over" ? <TriangleAlert size={10} /> : null}
+                    {sla.text}
+                  </span>
+                </span>
+                {showRating ? (
+                  <span>
+                    <b>Rating</b>
+                    <span>
+                      {ticket.rating ? (
+                        <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                          <Star size={12} fill="currentColor" style={{ color: "var(--gold)" }} />
+                          <span style={{ fontWeight: 600 }}>{ticket.rating}</span>
+                          <span className="muted small">/5</span>
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </span>
+                  </span>
+                ) : null}
+                <span>
+                  <b>Updated</b>
+                  <span>{relativeTime(ticket.updatedAt)}</span>
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </>
   );
 }

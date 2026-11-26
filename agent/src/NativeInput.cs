@@ -102,14 +102,14 @@ namespace SupportIQ
         private static extern bool DeleteObject(IntPtr handle);
 
         /// <summary>
-        /// Grabs the primary screen. <paramref name="drawInjectedPointer"/> is
-        /// used while the privacy screen has hidden the real pointer: the
-        /// technician's own cursor position is drawn instead, so they still see
-        /// where they are aiming.
+        /// Grabs the selected display (the primary one when <paramref name="monitorIndex"/>
+        /// is negative). <paramref name="drawInjectedPointer"/> is used while the
+        /// privacy screen has hidden the real pointer: the technician's own
+        /// cursor position is drawn instead, so they still see where they aim.
         /// </summary>
-        public static CapturedFrame Capture(int maxWidth, bool drawInjectedPointer)
+        public static CapturedFrame Capture(int maxWidth, bool drawInjectedPointer, int monitorIndex)
         {
-            Rectangle bounds = Screen.PrimaryScreen.Bounds;
+            Rectangle bounds = Monitors.BoundsFor(monitorIndex);
             if (bounds.Width <= 0 || bounds.Height <= 0) return null;
 
             Bitmap full = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
@@ -257,6 +257,9 @@ namespace SupportIQ
         private const uint MouseMiddleUp = 0x0040;
         private const uint MouseWheel = 0x0800;
         private const uint MouseAbsolute = 0x8000;
+        // Absolute coordinates are relative to the whole virtual desktop, so a
+        // click on a secondary monitor lands on that monitor.
+        private const uint MouseVirtualDesk = 0x4000;
 
         private const uint KeyUp = 0x0002;
         private const uint KeyExtended = 0x0001;
@@ -270,6 +273,14 @@ namespace SupportIQ
 
         // 1 when the last SendInput was refused, 0 when it was accepted.
         private static int sendRefused;
+
+        // Display the technician is controlling; -1 means the primary screen.
+        private static int monitorIndex = -1;
+
+        public static void SetMonitor(int index)
+        {
+            monitorIndex = index;
+        }
 
         /// <summary>
         /// True when Windows refused the last injected event. UIPI blocks input
@@ -378,11 +389,23 @@ namespace SupportIQ
             double clampedY = Math.Min(1.0, Math.Max(0.0, y));
             Interlocked.Exchange(ref pointerX, (int)Math.Round(clampedX * 1000.0));
             Interlocked.Exchange(ref pointerY, (int)Math.Round(clampedY * 1000.0));
+
+            Rectangle target = Monitors.BoundsFor(monitorIndex);
+            Rectangle virtualScreen = SystemInformation.VirtualScreen;
+            if (target.Width <= 0 || target.Height <= 0) return;
+
+            // Normalised position inside the shared monitor -> absolute desktop
+            // point -> normalised position inside the virtual desktop.
+            double screenX = target.Left + clampedX * Math.Max(1, target.Width - 1);
+            double screenY = target.Top + clampedY * Math.Max(1, target.Height - 1);
+            double virtualX = (screenX - virtualScreen.Left) / Math.Max(1, virtualScreen.Width);
+            double virtualY = (screenY - virtualScreen.Top) / Math.Max(1, virtualScreen.Height);
+
             Input input = new Input();
             input.type = InputMouse;
-            input.union.mouse.dx = (int)Math.Round(clampedX * 65535.0);
-            input.union.mouse.dy = (int)Math.Round(clampedY * 65535.0);
-            input.union.mouse.dwFlags = MouseMove | MouseAbsolute;
+            input.union.mouse.dx = (int)Math.Round(Math.Min(1.0, Math.Max(0.0, virtualX)) * 65535.0);
+            input.union.mouse.dy = (int)Math.Round(Math.Min(1.0, Math.Max(0.0, virtualY)) * 65535.0);
+            input.union.mouse.dwFlags = MouseMove | MouseAbsolute | MouseVirtualDesk;
             Send(new Input[] { input });
         }
 

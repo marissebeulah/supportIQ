@@ -84,6 +84,49 @@ router.get("/me", (req, res) => {
   res.json({ user: req.user ? publicUser(req.user) : null });
 });
 
+router.post(
+  "/change-password",
+  requireAuth,
+  rateLimit({ limit: 10, windowMs: 15 * 60 * 1000, skipInDevelopment: true }),
+  (req, res) => {
+    const currentPassword = String(req.body?.currentPassword ?? "");
+    const newPassword = String(req.body?.newPassword ?? "");
+
+    if (!verifyPassword(currentPassword, req.user.password_hash)) {
+      return res.status(400).json({ error: "Your current password is incorrect." });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: "Use a new password between 8 and 128 characters." });
+    }
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ error: "Choose a password that is different from your current one." });
+    }
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
+        hashPassword(newPassword),
+        req.user.id,
+      );
+      // Keep the session used for this change; sign out every other session.
+      if (req.sessionToken) {
+        db.prepare("DELETE FROM sessions WHERE user_id = ? AND token <> ?").run(
+          req.user.id,
+          req.sessionToken,
+        );
+      } else {
+        db.prepare("DELETE FROM sessions WHERE user_id = ?").run(req.user.id);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return res.json({ ok: true });
+  },
+);
+
 router.post("/logout-all", requireAuth, (req, res) => {
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(req.user.id);
   res.clearCookie(SESSION_COOKIE, { path: "/" });
