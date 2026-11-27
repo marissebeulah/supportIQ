@@ -13,6 +13,7 @@
 - [Running the Application](#running-the-application)
 - [Privacy mode](#privacy-mode)
 - [Windows agent and installer](#windows-agent-and-installer)
+- [Admin accounts and passwords](#admin-accounts-and-passwords)
 - [Database](#database)
 - [Troubleshooting](#troubleshooting)
 - [Available Scripts](#available-scripts)
@@ -341,6 +342,24 @@ Without those secrets the workflow still builds and publishes, marks the run as
 unsigned in the log, and you can download the exes from the run's artifacts.
 With them, the job fails if the resulting installer is not `Valid`, so an
 unsigned build can never be published by accident.
+
+## Admin accounts and passwords
+
+**Admin → Accounts** has three tabs: IT staff, Admins, and Customers.
+
+- **Admins** lists every administrator account. **Add admin** creates one with
+  a name, email, and initial password (8–128 characters); the account is active
+  immediately and can sign in with that password. Duplicate emails are refused.
+- **Edit password** appears only on your own row. It asks for your current
+  password and a new one, and signs out your other sessions while keeping the
+  one you are using. This is the same endpoint as any other password change:
+  `POST /api/auth/change-password`.
+- Resetting an IT staff member's password from the IT staff tab also clears
+  their sessions, so they have to sign in again with the new password.
+
+**Admin → Roles & permissions** is a read-only matrix: pick a role and see
+exactly which privileges it has. Role boundaries are fixed in code rather than
+editable per account, so every account with the same role has the same limits.
 
 ## Database
 
