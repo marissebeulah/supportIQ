@@ -620,6 +620,24 @@ export interface RemoteSession {
   inputBlocked: boolean;
 }
 
+export type SessionTransferDirection = "to_customer" | "to_technician";
+
+/** A file exchanged inside a live remote session. */
+export interface SessionTransfer {
+  id: number;
+  sessionId: number;
+  ticketId: number;
+  direction: SessionTransferDirection;
+  filename: string;
+  mime: string;
+  size: number;
+  status: "pending" | "delivered" | "failed";
+  sender: { id: number; name: string; role: Role } | null;
+  createdAt: string;
+  deliveredAt: string | null;
+  url: string;
+}
+
 export interface Recording {
   id: number;
   ticketId: number;
@@ -677,6 +695,8 @@ export interface RealtimeEvent {
   call?: CallRecord;
   sessionId?: number;
   remoteSession?: RemoteSession;
+  /** A file sent or collected while a remote session is open. */
+  transfer?: SessionTransfer;
   /** Live pointer of a technician controlling a remote session. */
   pointer?: { userId: number; name: string; x: number; y: number };
   recording?: Recording;

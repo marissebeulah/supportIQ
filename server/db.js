@@ -6,8 +6,11 @@ import { backfillProductAssignments } from "./products.js";
 export const DATA_DIR = path.resolve(process.cwd(), "data");
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 export const RECORDINGS_DIR = path.join(DATA_DIR, "recordings");
+// Files exchanged inside a remote session (technician <-> customer PC).
+export const TRANSFERS_DIR = path.join(DATA_DIR, "transfers");
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
+fs.mkdirSync(TRANSFERS_DIR, { recursive: true });
 
 export const db = new DatabaseSync(path.join(DATA_DIR, "supportiq.db"));
 db.exec("PRAGMA journal_mode = WAL;");
@@ -381,6 +384,26 @@ CREATE TABLE IF NOT EXISTS recordings (
   created_at TEXT NOT NULL
 );
 
+-- Files sent while a remote session is open. 'to_customer' is uploaded by a
+-- technician and collected by the SupportIQ Agent; 'to_technician' is uploaded
+-- by the agent and downloaded in the technician's browser. The row records who
+-- sent it and whether the other side has taken delivery.
+CREATE TABLE IF NOT EXISTS session_transfers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  remote_session_id INTEGER NOT NULL REFERENCES remote_sessions(id) ON DELETE CASCADE,
+  ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL CHECK (direction IN ('to_customer', 'to_technician')),
+  sender_id INTEGER REFERENCES users(id),
+  filename TEXT NOT NULL,
+  stored_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'delivered', 'failed')),
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_tickets_customer ON tickets(customer_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets(assignee_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_co_assignee ON tickets(co_assignee_id);
@@ -406,6 +429,9 @@ CREATE INDEX IF NOT EXISTS idx_remote_sessions_status ON remote_sessions(status)
 CREATE INDEX IF NOT EXISTS idx_agent_devices_user ON agent_devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_agent_pairing_codes_hash ON agent_pairing_codes(code_hash);
 CREATE INDEX IF NOT EXISTS idx_recordings_ticket ON recordings(ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_session_transfers_session ON session_transfers(remote_session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_session_transfers_pending
+  ON session_transfers(remote_session_id, direction, status);
 `);
 
 for (const [table, column] of [["tickets", "product_id"], ["bot_conversations", "product_id"]]) {

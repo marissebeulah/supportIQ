@@ -821,6 +821,64 @@ test("multi-monitor setup: detect displays and pick the shared monitor", async (
   });
   assert.equal(created.status, 201);
   assert.equal(created.body.remoteSession.monitorIndex, 1);
+  const sessionId = created.body.remoteSession.id;
+
+  // Approving makes the agent the session's device, so IT can switch displays live.
+  const approved = await runRoute({
+    router: agentRouter,
+    url: `/sessions/${sessionId}/answer`,
+    method: "POST",
+    headers: agentHeaders(paired.token),
+    body: { allow: true },
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.remoteSession.agent.id, paired.device.id);
+
+  const switchRoute = `/remote-sessions/${sessionId}/monitor`;
+  const customerSwitch = await runRoute({
+    url: switchRoute,
+    method: "POST",
+    user: customer,
+    params: { id: String(sessionId) },
+    body: { monitorIndex: 0 },
+  });
+  assert.equal(customerSwitch.status, 403);
+
+  const unknownDisplay = await runRoute({
+    url: switchRoute,
+    method: "POST",
+    user: agent,
+    params: { id: String(sessionId) },
+    body: { monitorIndex: 7 },
+  });
+  assert.equal(unknownDisplay.status, 400);
+
+  const switched = await runRoute({
+    url: switchRoute,
+    method: "POST",
+    user: agent,
+    params: { id: String(sessionId) },
+    body: { monitorIndex: 0 },
+  });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.body.remoteSession.monitorIndex, 0);
+
+  // The agent's long-poll wakes for the change and then settles again.
+  const switchPoll = await runRoute({
+    router: agentRouter,
+    url: `/poll?wait=0&sessionId=${sessionId}`,
+    method: "GET",
+    headers: agentHeaders(paired.token),
+  });
+  assert.equal(switchPoll.body.sessionChanged, true);
+  assert.equal(switchPoll.body.session.monitorIndex, 0);
+  const settledPoll = await runRoute({
+    router: agentRouter,
+    url: `/poll?wait=0&sessionId=${sessionId}`,
+    method: "GET",
+    headers: agentHeaders(paired.token),
+  });
+  assert.equal(settledPoll.body.sessionChanged, false);
 
   // IT's remote setup lists the detected displays for that PC.
   const devices = await runRoute({

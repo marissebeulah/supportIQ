@@ -12,7 +12,13 @@ server/data/
 # the folders. The seed uploads that were already committed stay tracked.
 data/uploads/
 data/recordings/
+data/transfers/
 .certs/
 *.log
 agent/build/
+# Android build output and the local signing key; APKs are built, not committed.
+android/build/
+android/.keystore/
+# Project-local Android toolchain downloaded by the build (see README).
+.tools/
 .DS_Store

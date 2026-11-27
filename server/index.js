@@ -17,6 +17,7 @@ import adminRoutes from "./routes/admin.routes.js";
 import internalMessageRoutes from "./routes/internal-messages.routes.js";
 import uploadRoutes from "./routes/upload.routes.js";
 import recordingsRoutes from "./routes/recordings.routes.js";
+import transferRoutes from "./routes/transfer.routes.js";
 import reportsRoutes from "./routes/reports.routes.js";
 import callRoutes from "./routes/calls.routes.js";
 import remoteRoutes from "./routes/remote.routes.js";
@@ -71,6 +72,36 @@ app.get("/api/health", (_req, res) => {
   }
 });
 
+// The Android app is a plain APK built by `npm run build:apk`. Serving it from
+// the same origin means the sign-in page can link straight to the latest file
+// without a separate download host.
+app.get("/download/android", (_req, res) => {
+  const buildDir = path.resolve(process.cwd(), "android", "build");
+  let apkPath = null;
+  try {
+    const candidates = fs
+      .readdirSync(buildDir)
+      .filter((name) => name.endsWith(".apk"))
+      .map((name) => path.join(buildDir, name))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    apkPath = candidates[0] ?? null;
+  } catch {
+    apkPath = null;
+  }
+
+  if (!apkPath) {
+    return res
+      .status(404)
+      .type("text/plain")
+      .send("The Android app hasn't been built yet. Run `npm run build:apk` on the server, then reload this page.");
+  }
+
+  res.setHeader("Content-Type", "application/vnd.android.package-archive");
+  res.setHeader("Content-Disposition", `attachment; filename="${path.basename(apkPath)}"`);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  return res.sendFile(apkPath);
+});
+
 app.get("/api/events", requireAuth, (req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -116,6 +147,7 @@ app.use("/api", remoteRoutes);
 app.use("/api", notificationRoutes);
 app.use("/api", uploadRoutes);
 app.use("/api", recordingsRoutes);
+app.use("/api", transferRoutes);
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });

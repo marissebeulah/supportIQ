@@ -183,6 +183,7 @@ Without `APP_BASE_URL`, the redirect URI is built from the origin used to open t
 | `npm run build:agent` | Compile the Windows agent (`csc.exe` from .NET Framework 4.x). Windows only. |
 | `npm run build:installer` | Build the agent and wrap it in the Inno Setup installer. Windows only, needs Inno Setup 6 or 7. |
 | `npm run install:agent` | Build, install to `%LOCALAPPDATA%\Programs\SupportIQ`, and restart the tray app on this PC. |
+| `npm run build:apk` | Build the Android app: `android/build/SupportIQ-<version>.apk`. Needs a JDK 17 and Android SDK 34 (see [Android app](#android-app-apk)). |
 
 ---
 
@@ -342,6 +343,48 @@ Without those secrets the workflow still builds and publishes, marks the run as
 unsigned in the log, and you can download the exes from the run's artifacts.
 With them, the job fails if the resulting installer is not `Valid`, so an
 unsigned build can never be published by accident.
+
+## Android app (APK)
+
+`npm run build:apk` writes `android/build/SupportIQ-<version>.apk`. It is a
+native shell around the same portal: sign in, raise and follow requests, read
+updates, send attachments, and take calls with the phone's camera and
+microphone. Downloads go to the phone's **Downloads** folder and the Android
+back button walks the portal history.
+
+The APK does **not** make a phone remote-controllable. Remote control still
+needs the Windows agent on the machine being controlled.
+
+On first launch the app asks for the server address — for example
+`https://192.168.1.10:5173` for `npm run dev:https`, or
+`http://192.168.1.10:3001` for the built server. **⋮ → Server address** changes
+it later (that menu also has Reload and Open in browser). A LAN server with a
+self-signed certificate warns once per address; **Continue** trusts it for that
+run.
+
+Building it needs, without Android Studio:
+
+- **JDK 17** — `JAVA_HOME`, or a `jdk-17*` folder inside `.tools/`.
+- **Android SDK platform 34 and build-tools 34** — `ANDROID_HOME`, or
+  `.tools/android-sdk`. The command-line tools install them with
+  `sdkmanager "platforms;android-34" "build-tools;34.0.0"`.
+
+The script calls `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directly, so
+no Gradle download is involved. The version comes from `package.json` and the
+package name is `app.supportiq`.
+
+The running server hands the newest build out at `/download/android`, and the
+sign-in page has a **Get the Android app** link that points there, so customers
+can install it straight from the browser. Install on a phone with
+`adb install -r android/build/SupportIQ-<version>.apk`, or copy the file across
+and open it. Builds are signed with a local key in
+`android/.keystore` unless `SUPPORTIQ_APK_KEYSTORE` (with
+`SUPPORTIQ_APK_STOREPASS`, `SUPPORTIQ_APK_KEYPASS`, `SUPPORTIQ_APK_ALIAS`) points
+at a release key. Keep the same key between builds: Android refuses to upgrade
+an app signed by a different one.
+
+Known limits of the shell: Google and Facebook refuse to complete sign-in
+inside an embedded WebView, so use the email and password form on phones.
 
 ## Admin accounts and passwords
 

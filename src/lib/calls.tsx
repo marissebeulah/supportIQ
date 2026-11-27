@@ -95,18 +95,27 @@ function openCameraStream(facing: CameraFacing, mode: "ideal" | "exact" = "ideal
 /**
  * Finds the lens on the other side of the device. Tries facingMode first, then
  * rotates to a different device id for browsers that ignore or misreport it.
+ *
+ * The caller must stop the current camera track before asking. Android lets a
+ * device open only one camera at a time, so requesting the other lens while the
+ * first is still live hands back a black track (or NotReadableError) in a
+ * WebView, even though desktop Chrome copes with it.
  */
 async function openOtherCameraTrack(
   facing: CameraFacing,
-  current: MediaStreamTrack | null,
+  previousId: string | null,
 ): Promise<MediaStreamTrack | null> {
-  const currentId = current?.getSettings().deviceId ?? null;
+  const isSameLens = (track: MediaStreamTrack | null) => {
+    const id = track?.getSettings().deviceId ?? null;
+    return Boolean(track && previousId && id && id === previousId);
+  };
+
   try {
     const stream = await openCameraStream(facing, "exact");
     const track = stream.getVideoTracks()[0] ?? null;
-    const nextId = track?.getSettings().deviceId ?? null;
-    if (track && currentId && nextId && nextId === currentId) {
-      // Same physical lens: let the device-id fallback below find another one.
+    if (isSameLens(track)) {
+      // Same physical lens: the exact request was ignored. Release it so the
+      // device-id fallback below can try a different one.
       stream.getTracks().forEach((item) => item.stop());
     } else {
       return track;
@@ -120,8 +129,7 @@ async function openOtherCameraTrack(
       (device) => device.kind === "videoinput",
     );
     if (devices.length < 2) return null;
-    const target =
-      devices.find((device) => !currentId || device.deviceId !== currentId) ?? devices[0];
+    const target = devices.find((device) => device.deviceId !== previousId) ?? devices[0];
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { ...CAMERA_CONSTRAINTS, deviceId: { exact: target.deviceId } },
     });
@@ -1096,9 +1104,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
     switchingCameraRef.current = true;
     const sender = videoSenderRef.current;
     const previous = cameraTrackRef.current;
+    const previousFacing = facingRef.current;
+    const previousId = previous?.getSettings().deviceId ?? null;
+
+    // Release the current lens before requesting the other side of the phone.
+    // Holding both open is what makes the switched preview come up black.
+    cameraTrackRef.current = null;
+    previous?.stop();
+    refreshPreview();
+
+    let failure = "Couldn't switch camera. Close any other app using the camera, then try again.";
     try {
-      const track = await openOtherCameraTrack(nextFacing, previous);
-      if (!track) throw new Error("No other camera was found on this device.");
+      const track = await openOtherCameraTrack(nextFacing, previousId);
+      if (!track) {
+        failure = "This device has no other camera to switch to.";
+        throw new Error(failure);
+      }
       if (!LIVE_PHASES.includes(phaseRef.current) || !cameraOnRef.current) {
         // The call ended or the camera was turned off while switching.
         track.stop();
@@ -1111,12 +1132,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
         throw replaceError;
       }
       cameraTrackRef.current = track;
-      previous?.stop();
       setFacing(nextFacing);
       refreshPreview();
       setError(null);
-    } catch (err) {
-      setError(cameraErrorMessage(err));
+    } catch {
+      // Put the lens the user had back on rather than leaving the call black.
+      cameraTrackRef.current = null;
+      refreshPreview();
+      try {
+        const restored = await openCameraStream(previousFacing);
+        const track = restored.getVideoTracks()[0] ?? null;
+        if (!track) throw new Error("No camera was found on this device.");
+        if (!LIVE_PHASES.includes(phaseRef.current) || !cameraOnRef.current) {
+          track.stop();
+          return;
+        }
+        if (sender) await sender.replaceTrack(track);
+        cameraTrackRef.current = track;
+        refreshPreview();
+      } catch {
+        // No lens could be reopened; the camera button asks again.
+      }
+      setError(failure);
     } finally {
       switchingCameraRef.current = false;
     }
@@ -1445,7 +1482,14 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
         ) : null}
 
         {cameraOn && localStream ? (
-          <CallVideo stream={localStream} muted className="call-local-video" />
+          // Keyed by lens so a switched camera gets a fresh video surface: some
+          // Android WebViews keep painting the old (black) one after a track swap.
+          <CallVideo
+            key={cameraFacing}
+            stream={localStream}
+            muted
+            className="call-local-video"
+          />
         ) : null}
 
         {audioBlocked ? (

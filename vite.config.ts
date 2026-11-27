@@ -48,6 +48,12 @@ export default defineConfig({
     strictPort: false,
     https: httpsOptions(),
     proxy: {
+      // The server hands out the Android APK; without this the dev server
+      // would answer /download/android with the SPA fallback page.
+      "/download": {
+        target: "http://localhost:3001",
+        changeOrigin: false,
+      },
       "/api": {
         target: "http://localhost:3001",
         changeOrigin: false,

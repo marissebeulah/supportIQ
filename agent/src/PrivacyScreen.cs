@@ -251,6 +251,12 @@ namespace SupportIQ
             _timer.Tick += delegate { Step(); };
         }
 
+        /// <summary>Moves the privacy screen to the display now being shared.</summary>
+        public void Reposition(int monitorIndex)
+        {
+            Bounds = Monitors.BoundsFor(monitorIndex);
+        }
+
         protected override bool ShowWithoutActivation
         {
             get { return true; }

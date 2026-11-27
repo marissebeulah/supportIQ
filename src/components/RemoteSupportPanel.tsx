@@ -28,7 +28,7 @@ import {
 import { api, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useRealtime } from "../lib/hooks";
-import { firstName, formatSpan, relativeTime } from "../lib/format";
+import { fileSize, firstName, formatSpan, relativeTime } from "../lib/format";
 import { createPressedButtons, isRemoteButton } from "../lib/pointer-buttons";
 import { recordingMimeType, uploadRecording } from "../lib/recordings";
 import type {
@@ -36,6 +36,7 @@ import type {
   RemoteAgentDevice,
   RemoteMonitor,
   RemoteSession,
+  SessionTransfer,
   TicketDetail,
   TicketPerson,
 } from "../lib/types";
@@ -55,6 +56,75 @@ const CURSOR_COLOR_DUAL = "#f59e0b";
 const CURSOR_COLOR_OTHER = "#a78bfa";
 const OPEN_STATUS_POLL_MS = 5000;
 const IDLE_STATUS_POLL_MS = 15000;
+/** Matches MAX_TRANSFER_BYTES on the server. */
+const MAX_TRANSFER_BYTES = 100 * 1024 * 1024;
+
+/**
+ * Combinations the browser or Windows takes before the page ever sees them.
+ * The viewer sends the key sequence to the agent instead, so these still work
+ * on the customer's PC. Ctrl+Alt+Del cannot be injected by any desktop app and
+ * is deliberately absent.
+ */
+const REMOTE_SHORTCUTS: { label: string; keys: { k: string; c: string }[] }[] = [
+  {
+    label: "Task Manager (Ctrl+Shift+Esc)",
+    keys: [
+      { k: "Control", c: "ControlLeft" },
+      { k: "Shift", c: "ShiftLeft" },
+      { k: "Escape", c: "Escape" },
+    ],
+  },
+  {
+    label: "Start menu (Ctrl+Esc)",
+    keys: [
+      { k: "Control", c: "ControlLeft" },
+      { k: "Escape", c: "Escape" },
+    ],
+  },
+  {
+    label: "Switch app (Alt+Tab)",
+    keys: [
+      { k: "Alt", c: "AltLeft" },
+      { k: "Tab", c: "Tab" },
+    ],
+  },
+  {
+    label: "Switch app back (Alt+Shift+Tab)",
+    keys: [
+      { k: "Alt", c: "AltLeft" },
+      { k: "Shift", c: "ShiftLeft" },
+      { k: "Tab", c: "Tab" },
+    ],
+  },
+  {
+    label: "Close window (Alt+F4)",
+    keys: [
+      { k: "Alt", c: "AltLeft" },
+      { k: "F4", c: "F4" },
+    ],
+  },
+  {
+    label: "Show desktop (Win+D)",
+    keys: [
+      { k: "Meta", c: "MetaLeft" },
+      { k: "d", c: "KeyD" },
+    ],
+  },
+  {
+    label: "File Explorer (Win+E)",
+    keys: [
+      { k: "Meta", c: "MetaLeft" },
+      { k: "e", c: "KeyE" },
+    ],
+  },
+  {
+    label: "Run dialog (Win+R)",
+    keys: [
+      { k: "Meta", c: "MetaLeft" },
+      { k: "r", c: "KeyR" },
+    ],
+  },
+];
 
 type PairingCode = {
   code: string;
@@ -105,11 +175,6 @@ function formatClock(totalSeconds: number): string {
 function expiryLabel(session: RemoteSession): string {
   const remaining = new Date(session.expiresAt).getTime() - Date.now();
   return remaining > 0 ? `expires in ${formatSpan(remaining)}` : "has expired";
-}
-
-function monitorLabel(monitor: RemoteMonitor): string {
-  const name = monitor.primary ? "Primary display" : `Display ${monitor.index + 1}`;
-  return `${name} · ${monitor.width} × ${monitor.height}`;
 }
 
 /** Default to the primary display when IT has not picked one. */
@@ -270,16 +335,6 @@ export function RemoteSupportPanel({
   const pairedDevices = devices.data?.devices ?? [];
   const customerDevices = ticketDevices.data?.devices ?? [];
 
-  // Remote setup picks the customer PC and the display a session should share.
-  const [monitorDeviceId, setMonitorDeviceId] = useState<number | null>(null);
-  const [monitorChoice, setMonitorChoice] = useState<number | null>(null);
-  const [detectingMonitors, setDetectingMonitors] = useState(false);
-  const monitorDevice =
-    customerDevices.find((device) => device.id === monitorDeviceId) ?? customerDevices[0] ?? null;
-  const selectedMonitor =
-    (monitorDevice?.monitors ?? []).find((monitor) => monitor.index === monitorChoice) ??
-    preferredMonitor(monitorDevice?.monitors ?? []);
-
   /* Events can be missed (API restart, network blip), so also poll the session
      record. Without this, a missed "remote:active" event leaves the technician
      stuck on "Waiting for the customer to allow access" for a live session. */
@@ -320,7 +375,7 @@ export function RemoteSupportPanel({
     try {
       const response = await api.post<{ remoteSession: RemoteSession; reused?: boolean }>(
         "/api/remote-sessions",
-        { ticketId: ticket.id, monitorIndex: selectedMonitor?.index },
+        { ticketId: ticket.id },
       );
       toast(
         response.reused
@@ -333,23 +388,6 @@ export function RemoteSupportPanel({
       toast(errorMessage(error), "error");
     } finally {
       setRequesting(false);
-    }
-  }
-
-  async function detectMonitors(device: RemoteAgentDevice) {
-    setDetectingMonitors(true);
-    try {
-      await api.post(
-        `/api/remote-sessions/ticket/${ticket.id}/devices/${device.id}/detect-monitors`,
-      );
-      // The agent answers on its next poll, so give it a moment before reloading.
-      await new Promise((resolve) => window.setTimeout(resolve, 900));
-      ticketDevices.reload();
-      toast("Asked the agent to detect its monitors.", "info");
-    } catch (error) {
-      toast(errorMessage(error), "error");
-    } finally {
-      setDetectingMonitors(false);
     }
   }
 
@@ -488,18 +526,6 @@ export function RemoteSupportPanel({
               <Monitor size={14} /> Request session
             </Button>
           </div>
-          <MonitorSetup
-            devices={customerDevices}
-            deviceId={monitorDevice?.id ?? null}
-            monitorIndex={selectedMonitor?.index ?? null}
-            detecting={detectingMonitors}
-            onDevice={(deviceId) => {
-              setMonitorDeviceId(deviceId);
-              setMonitorChoice(null);
-            }}
-            onMonitor={setMonitorChoice}
-            onDetect={(device) => void detectMonitors(device)}
-          />
           <UnattendedConnect
             ticketId={ticket.id}
             customerName={ticket.customer.name}
@@ -568,14 +594,18 @@ export function RemoteSupportPanel({
 
     return (
       <Card className="remote-card remote-card-live">
-        <RemoteViewer
-          session={open}
-          canControl={canControl}
-          agents={agents}
-          onSessionChange={history.reload}
-          onEnd={() => void endSession(open)}
-          ending={ending}
-        />
+                  <RemoteViewer
+            session={open}
+            canControl={canControl}
+            agents={agents}
+            device={
+              customerDevices.find((device) => device.id === open.agent?.id) ?? null
+            }
+            onDevicesChanged={ticketDevices.reload}
+            onSessionChange={history.reload}
+            onEnd={() => void endSession(open)}
+            ending={ending}
+          />
       </Card>
     );
   }
@@ -603,6 +633,10 @@ export function RemoteSupportPanel({
                 This session started with the unattended access password saved for this PC.
               </p>
             ) : null}
+            <p className="remote-last">
+              Use <b>Send file</b> on the red SupportIQ bar to share a file with IT. Files they send
+              you are saved to Downloads\SupportIQ.
+            </p>
           </div>
           {open.recordingBy ? (
             <Button
@@ -948,99 +982,6 @@ function AgentSetup({
 
 /* --------------------------------------------------------- Monitor setup */
 
-/**
- * Remote setup helper for multi-monitor PCs: lists the displays each paired PC
- * reported and lets IT pick the one a session should share.
- */
-function MonitorSetup({
-  devices,
-  deviceId,
-  monitorIndex,
-  detecting,
-  onDevice,
-  onMonitor,
-  onDetect,
-}: {
-  devices: RemoteAgentDevice[];
-  deviceId: number | null;
-  monitorIndex: number | null;
-  detecting: boolean;
-  onDevice: (deviceId: number) => void;
-  onMonitor: (index: number) => void;
-  onDetect: (device: RemoteAgentDevice) => void;
-}) {
-  if (devices.length === 0) return null;
-  const device = devices.find((entry) => entry.id === deviceId) ?? devices[0];
-  const monitors = device.monitors ?? [];
-
-  return (
-    <div className="remote-monitors">
-      <div className="remote-monitors-head">
-        <span className="remote-unattended-icon">
-          <Monitor size={14} />
-        </span>
-        <div className="remote-monitors-copy">
-          <strong>Monitors</strong>
-          <p>Choose which display this PC shares with IT support.</p>
-        </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => onDetect(device)}
-          loading={detecting}
-        >
-          <RefreshCw size={13} /> Detect monitors
-        </Button>
-      </div>
-      {devices.length > 1 ? (
-        <select
-          className="select"
-          aria-label="Customer PC to detect"
-          value={device.id}
-          onChange={(event) => onDevice(Number(event.target.value))}
-        >
-          {devices.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.name}
-              {entry.monitors?.length ? ` · ${entry.monitors.length} displays` : ""}
-            </option>
-          ))}
-        </select>
-      ) : null}
-      {monitors.length === 0 ? (
-        <p className="remote-monitors-empty">
-          <TriangleAlert size={12} /> No displays reported yet. Make sure the SupportIQ Agent is
-          running on {device.name}, then detect again.
-        </p>
-      ) : (
-        <div className="remote-monitor-list" role="radiogroup" aria-label="Monitor to share">
-          {monitors.map((monitor) => {
-            const selected = monitor.index === monitorIndex;
-            return (
-              <button
-                key={monitor.index}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`remote-monitor ${selected ? "is-selected" : ""}`.trim()}
-                onClick={() => onMonitor(monitor.index)}
-              >
-                <span className="remote-monitor-name">
-                  {monitor.primary ? "Primary display" : `Display ${monitor.index + 1}`}
-                </span>
-                <span className="remote-monitor-size">
-                  {monitor.width} × {monitor.height}
-                </span>
-                {selected ? <Check size={13} /> : null}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /* ---------------------------------------------------- Unattended access UI */
 
 const DEVICE_ONLINE_MS = 90 * 1000;
@@ -1070,7 +1011,6 @@ function UnattendedConnect({
   const { toast } = useToast();
   const enabled = devices.filter((device) => device.unattendedEnabled);
   const [deviceId, setDeviceId] = useState<number | null>(null);
-  const [monitorIndex, setMonitorIndex] = useState<number | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [setupDeviceId, setSetupDeviceId] = useState<number | null>(null);
@@ -1198,10 +1138,6 @@ function UnattendedConnect({
       : enabled[0].id;
   const activeDevice = enabled.find((device) => device.id === activeId) ?? enabled[0];
   const activeOnline = deviceIsOnline(activeDevice);
-  const activeMonitors = activeDevice.monitors ?? [];
-  const activeMonitor =
-    activeMonitors.find((monitor) => monitor.index === monitorIndex) ??
-    preferredMonitor(activeMonitors);
 
   async function connect() {
     if (!password) {
@@ -1213,7 +1149,6 @@ function UnattendedConnect({
       await api.post("/api/remote-sessions/unattended", {
         ticketId,
         deviceId: activeId,
-        monitorIndex: activeMonitor?.index,
         password,
       });
       setPassword("");
@@ -1246,10 +1181,7 @@ function UnattendedConnect({
           className="select"
           aria-label="Customer PC"
           value={activeId}
-          onChange={(event) => {
-            setDeviceId(Number(event.target.value));
-            setMonitorIndex(null);
-          }}
+          onChange={(event) => setDeviceId(Number(event.target.value))}
         >
           {enabled.map((device) => (
             <option key={device.id} value={device.id}>
@@ -1259,20 +1191,6 @@ function UnattendedConnect({
             </option>
           ))}
         </select>
-        {activeMonitors.length > 1 ? (
-          <select
-            className="select"
-            aria-label="Monitor to share"
-            value={activeMonitor?.index ?? activeMonitors[0].index}
-            onChange={(event) => setMonitorIndex(Number(event.target.value))}
-          >
-            {activeMonitors.map((monitor) => (
-              <option key={monitor.index} value={monitor.index}>
-                {monitorLabel(monitor)}
-              </option>
-            ))}
-          </select>
-        ) : null}
         <input
           className="input"
           type="password"
@@ -1453,12 +1371,141 @@ function DeviceCard({
   );
 }
 
+/* --------------------------------------------------------- Session files */
+
+/**
+ * Files exchanged during the live session. A technician sends files to the
+ * customer's PC here; the SupportIQ Agent saves them under Downloads\SupportIQ.
+ * The customer sends files the other way from the red bar on their screen, and
+ * they show up here for the technician to download.
+ */
+function SessionFiles({ session }: { session: RemoteSession }) {
+  const { toast } = useToast();
+  const [transfers, setTransfers] = useState<SessionTransfer[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  async function reload() {
+    try {
+      const data = await api.get<{ transfers: SessionTransfer[] }>(
+        `/api/remote-sessions/${session.id}/transfers`,
+      );
+      if (mountedRef.current) setTransfers(data.transfers);
+    } catch {
+      // The session may have just ended; the parent then unmounts this panel.
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void reload();
+    const timer = window.setInterval(() => void reload(), 6000);
+    return () => {
+      mountedRef.current = false;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id]);
+
+  useRealtime((event) => {
+    if (event.type === "remote:transfer" && event.sessionId === session.id) void reload();
+  });
+
+  async function send(file: File | undefined) {
+    if (!file) return;
+    if (file.size > MAX_TRANSFER_BYTES) {
+      setError("That file is over the 100 MB limit.");
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      await api.upload(`/api/remote-sessions/${session.id}/transfers`, file);
+      toast(`${file.name} is on its way to ${session.customer.name}'s PC.`, "info");
+      await reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSending(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  }
+
+  return (
+    <div className="remote-files">
+      <div className="remote-files-head">
+        <strong>
+          <ArrowUp size={13} /> Files
+        </strong>
+        <input
+          ref={inputRef}
+          type="file"
+          hidden
+          onChange={(event) => void send(event.target.files?.[0])}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={sending}
+          onClick={() => inputRef.current?.click()}
+        >
+          <ArrowUp size={13} /> Send file
+        </Button>
+      </div>
+      {error ? <span className="error-text">{error}</span> : null}
+      {transfers.length ? (
+        <ul className="remote-files-list">
+          {transfers.map((transfer) => (
+            <li className="remote-file" key={transfer.id}>
+              <span className="remote-file-copy">
+                <strong title={transfer.filename}>{transfer.filename}</strong>
+                <small>
+                  {fileSize(transfer.size)} ·{" "}
+                  {transfer.direction === "to_customer"
+                    ? "sent to the customer"
+                    : `sent by ${transfer.sender?.name ?? "the customer"}`}
+                  {" · "}
+                  {transfer.direction === "to_technician"
+                    ? "ready to download"
+                    : transfer.status === "delivered"
+                      ? "delivered"
+                      : transfer.status === "failed"
+                        ? "not delivered"
+                        : "waiting for the agent"}
+                </small>
+              </span>
+              <a
+                className="remote-file-get"
+                href={transfer.url}
+                download={transfer.filename}
+                title={`Download ${transfer.filename}`}
+              >
+                <Download size={14} />
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="remote-files-empty">
+          Send a file to {session.customer.name}'s PC. Files they send from the SupportIQ Agent
+          appear here.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /* ----------------------------------------------------------- Live screen UI */
 
 function RemoteViewer({
   session,
   canControl = true,
   agents = [],
+  device = null,
+  onDevicesChanged,
   onSessionChange,
   onEnd,
   ending,
@@ -1466,6 +1513,9 @@ function RemoteViewer({
   session: RemoteSession;
   canControl?: boolean;
   agents?: TicketPerson[];
+  /** The paired PC behind this session, used for live display switching. */
+  device?: RemoteAgentDevice | null;
+  onDevicesChanged?: () => void;
   onSessionChange?: () => void;
   onEnd: () => void;
   ending: boolean;
@@ -1480,6 +1530,8 @@ function RemoteViewer({
   const localPointRef = useRef<{ x: number; y: number } | null>(null);
   /** Remote mouse buttons currently held, so a lost pointer can release them. */
   const pressedButtons = useRef(createPressedButtons());
+  /** Remote keys currently held, keyed by code, so focus loss can release them. */
+  const heldKeys = useRef(new Map<string, { k: string; c: string }>());
   const pendingRef = useRef<InputEvent[]>([]);
   const flushTimerRef = useRef<number | null>(null);
   const inputInflightRef = useRef(false);
@@ -1499,6 +1551,9 @@ function RemoteViewer({
   const [blockedInput, setBlockedInput] = useState(session.inputBlocked);
   const [privacyMode, setPrivacyMode] = useState(session.privacyMode);
   const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [activeMonitor, setActiveMonitor] = useState<number | null>(session.monitorIndex);
+  const [switchingMonitor, setSwitchingMonitor] = useState(false);
+  const [scanningDisplays, setScanningDisplays] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [recordElapsed, setRecordElapsed] = useState(0);
@@ -1514,6 +1569,52 @@ function RemoteViewer({
   useEffect(() => {
     setBlockedInput(session.inputBlocked);
   }, [session.inputBlocked]);
+
+  // Follow a display change, including one another technician made.
+  useEffect(() => {
+    setActiveMonitor(session.monitorIndex);
+  }, [session.id, session.monitorIndex]);
+
+  /* Displays --------------------------------------------------------------- */
+  const displays = device?.monitors ?? [];
+  const currentDisplay = displays.find((monitor) => monitor.index === activeMonitor) ??
+    preferredMonitor(displays);
+
+  async function switchMonitor(index: number) {
+    if (switchingMonitor || index === activeMonitor) return;
+    setSwitchingMonitor(true);
+    setInputError(null);
+    try {
+      const data = await api.post<{ remoteSession: RemoteSession }>(
+        `/api/remote-sessions/${session.id}/monitor`,
+        { monitorIndex: index },
+      );
+      setActiveMonitor(data.remoteSession.monitorIndex);
+      onSessionChange?.();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setSwitchingMonitor(false);
+    }
+  }
+
+  async function scanDisplays() {
+    const deviceId = device?.id ?? session.agent?.id ?? null;
+    if (!deviceId || scanningDisplays) return;
+    setScanningDisplays(true);
+    try {
+      await api.post(
+        `/api/remote-sessions/ticket/${session.ticketId}/devices/${deviceId}/detect-monitors`,
+      );
+      // The agent answers on its next poll, so give it a moment before reloading.
+      await new Promise((resolve) => window.setTimeout(resolve, 900));
+      onDevicesChanged?.();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setScanningDisplays(false);
+    }
+  }
 
   async function togglePrivacyMode() {
     if (privacyBusy) return;
@@ -1909,6 +2010,20 @@ function RemoteViewer({
     flushTimerRef.current = window.setTimeout(() => void flushInput(), delay);
   }
 
+  /**
+   * Clicks, key presses and wheel steps bypass the pointer-move batch. Waiting
+   * 16ms plus a round trip between the two halves of a double-click pushed it
+   * past Windows' double-click time, which made files and folders open as two
+   * separate selections instead of a double-click.
+   */
+  function flushNow() {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    scheduleFlush(0);
+  }
+
   async function flushInput() {
     flushTimerRef.current = null;
     // Only one request at a time: piling them up made the agent work through
@@ -1970,7 +2085,8 @@ function RemoteViewer({
       pending.push(event);
     }
     if (pending.length > 64) pending.splice(0, pending.length - 64);
-    scheduleFlush();
+    if (event.t === "m") scheduleFlush();
+    else flushNow();
   }
 
   /* Pointer --------------------------------------------------------------- */
@@ -2146,6 +2262,9 @@ function RemoteViewer({
     const token = keyToken(event);
     if (!token) return;
     event.preventDefault();
+    // Remember what is down so focus loss can't leave Ctrl/Alt/Shift stuck on
+    // the customer's PC, which turns every later key into a shortcut.
+    heldKeys.current.set(token.c ?? token.k, token);
     enqueue({ t: "kd", ...token });
   }
 
@@ -2153,8 +2272,45 @@ function RemoteViewer({
     const token = keyToken(event);
     if (!token) return;
     event.preventDefault();
+    heldKeys.current.delete(token.c ?? token.k);
     enqueue({ t: "ku", ...token });
   }
+
+  /** Releases every key and mouse button still held on the customer's PC. */
+  function releaseHeldInput() {
+    for (const token of heldKeys.current.values()) {
+      enqueue({ t: "ku", ...token });
+    }
+    heldKeys.current.clear();
+    for (const button of pressedButtons.current.takeAll()) {
+      enqueue({ t: "mu", b: button });
+    }
+  }
+
+  /** Sends a browser-reserved combination to the customer's PC. */
+  function sendShortcut(keys: { k: string; c: string }[]) {
+    for (const key of keys) enqueue({ t: "kd", ...key });
+    for (let index = keys.length - 1; index >= 0; index -= 1) {
+      enqueue({ t: "ku", ...keys[index] });
+    }
+    wrapRef.current?.focus();
+  }
+
+  /* Leaving the page or switching windows must not leave keys held remotely. */
+  useEffect(() => {
+    if (!canControl) return undefined;
+    const release = () => releaseHeldInput();
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") release();
+    };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, canControl]);
 
   function toggleFullscreen() {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -2175,6 +2331,95 @@ function RemoteViewer({
           {fps > 0 ? ` · ~${fps} fps` : ""}
         </span>
         <span className="remote-viewer-spacer" />
+        {canControl && device ? (
+          <details className="canned-menu remote-tool-menu">
+            <summary title="Switch the display being controlled">
+              <Monitor size={14} />
+              {currentDisplay
+                ? currentDisplay.primary
+                  ? "Primary display"
+                  : `Display ${currentDisplay.index + 1}`
+                : "Displays"}
+              {switchingMonitor ? <LoaderCircle size={12} className="spin" /> : null}
+            </summary>
+            <div className="canned-pop">
+              <div className="canned-item" style={{ cursor: "default" }}>
+                <strong>Display to control</strong>
+                <span>Switch screens without ending the session.</span>
+              </div>
+              {displays.map((monitor) => {
+                const selected = currentDisplay?.index === monitor.index;
+                return (
+                  <button
+                    key={monitor.index}
+                    type="button"
+                    className="canned-item"
+                    disabled={switchingMonitor}
+                    onClick={(event) => {
+                      void switchMonitor(monitor.index);
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                    }}
+                  >
+                    <strong>
+                      {monitor.primary ? "Primary display" : `Display ${monitor.index + 1}`}
+                      {selected ? " · current" : ""}
+                    </strong>
+                    <span>
+                      {monitor.width} × {monitor.height}
+                    </span>
+                  </button>
+                );
+              })}
+              {displays.length === 0 ? (
+                <div className="canned-item" style={{ cursor: "default" }}>
+                  <strong>No displays reported yet</strong>
+                  <span>Scan once the SupportIQ Agent is running.</span>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                className="canned-item"
+                disabled={scanningDisplays}
+                onClick={(event) => {
+                  void scanDisplays();
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                }}
+              >
+                <strong>
+                  <RefreshCw size={12} className={scanningDisplays ? "spin" : undefined} />{" "}
+                  {scanningDisplays ? "Scanning…" : "Scan for displays"}
+                </strong>
+                <span>Pick up a monitor that was just connected.</span>
+              </button>
+            </div>
+          </details>
+        ) : null}
+        {canControl ? (
+          <details className="canned-menu remote-tool-menu">
+            <summary title="Send a shortcut the browser can't forward">
+              <Keyboard size={14} /> Shortcuts
+            </summary>
+            <div className="canned-pop">
+              <div className="canned-item" style={{ cursor: "default" }}>
+                <strong>Send to the customer&apos;s PC</strong>
+                <span>For combinations this browser keeps for itself.</span>
+              </div>
+              {REMOTE_SHORTCUTS.map((shortcut) => (
+                <button
+                  key={shortcut.label}
+                  type="button"
+                  className="canned-item"
+                  onClick={(event) => {
+                    sendShortcut(shortcut.keys);
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                  }}
+                >
+                  <strong>{shortcut.label}</strong>
+                </button>
+              ))}
+            </div>
+          </details>
+        ) : null}
         {session.recordingBy ? (
           <span className="remote-recording" role="status">
             <span className="remote-recording-dot" />
@@ -2249,6 +2494,7 @@ function RemoteViewer({
             : undefined
         }
         onPointerLeave={canControl ? hideCursor : undefined}
+        onBlur={canControl ? releaseHeldInput : undefined}
         onKeyDown={canControl ? onKeyDown : undefined}
         onKeyUp={canControl ? onKeyUp : undefined}
         onContextMenu={(event) => event.preventDefault()}
@@ -2339,6 +2585,8 @@ function RemoteViewer({
           </span>
         ) : null}
       </div>
+
+      <SessionFiles session={session} />
     </div>
   );
 }

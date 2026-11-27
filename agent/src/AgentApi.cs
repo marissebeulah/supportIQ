@@ -53,6 +53,8 @@ namespace SupportIQ
         public List<Dictionary<string, object>> Sessions = new List<Dictionary<string, object>>();
         public Dictionary<string, object> Session;
         public List<InputCommand> Commands = new List<InputCommand>();
+        // Files a technician sent that this PC has not collected yet.
+        public List<Dictionary<string, object>> Transfers = new List<Dictionary<string, object>>();
         public string FallbackServerUrl = "";
         public bool DetectMonitors;
     }
@@ -120,7 +122,9 @@ namespace SupportIQ
     /// <summary>HTTP client for the SupportIQ API. All calls are synchronous.</summary>
     internal sealed class AgentApi
     {
-        public const string Version = "1.0.9";
+        public const string Version = "1.0.11";
+        // Matches MAX_TRANSFER_BYTES on the API.
+        public const long MaxTransferBytes = 100L * 1024 * 1024;
         private static bool _tlsConfigured;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly string _server;
@@ -281,6 +285,11 @@ namespace SupportIQ
             result.Session = Json.AsDict(Get(root, "session"));
             result.FallbackServerUrl = Json.GetString(root, "fallbackServerUrl") ?? "";
             result.DetectMonitors = Json.GetBool(root, "detectMonitors");
+            foreach (object item in Json.AsArray(Get(root, "transfers")))
+            {
+                Dictionary<string, object> transfer = Json.AsDict(item);
+                if (transfer != null) result.Transfers.Add(transfer);
+            }
             foreach (object item in Json.AsArray(Get(root, "commands")))
             {
                 Dictionary<string, object> entry = Json.AsDict(item);
@@ -330,6 +339,64 @@ namespace SupportIQ
             request.Headers["X-Frame-Height"] = height.ToString(CultureInfo.InvariantCulture);
             request.Headers["X-Frame-Sequence"] = sequence.ToString(CultureInfo.InvariantCulture);
             Send(request, jpeg, "image/jpeg");
+        }
+
+        /// <summary>Collects a file the technician sent to this PC.</summary>
+        public void DownloadTransfer(long transferId, string destination)
+        {
+            HttpWebRequest request = CreateRequest(
+                "GET",
+                "/api/agent/transfers/" + transferId.ToString(CultureInfo.InvariantCulture) + "/file",
+                180000);
+            try
+            {
+                using (WebResponse response = request.GetResponse())
+                using (Stream input = response.GetResponseStream())
+                using (FileStream output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    if (input != null) input.CopyTo(output);
+                }
+            }
+            catch (WebException error)
+            {
+                HttpWebResponse response = error.Response as HttpWebResponse;
+                int status = response == null ? 0 : (int)response.StatusCode;
+                throw new AgentApiException(status, "Could not download the file from IT support.");
+            }
+        }
+
+        /// <summary>Tells the API the file was saved, so the technician sees "Delivered".</summary>
+        public void ConfirmTransfer(long transferId)
+        {
+            HttpWebRequest request = CreateRequest(
+                "POST",
+                "/api/agent/transfers/" + transferId.ToString(CultureInfo.InvariantCulture) + "/delivered",
+                15000);
+            Send(request, new byte[0], "application/json");
+        }
+
+        /// <summary>Sends one file from the customer's PC to the technician.</summary>
+        public void SendTransfer(long sessionId, string filePath)
+        {
+            FileInfo info = new FileInfo(filePath);
+            if (!info.Exists) throw new AgentApiException(0, "That file is no longer available.");
+            if (info.Length == 0) throw new AgentApiException(0, "That file is empty.");
+            if (info.Length > MaxTransferBytes) throw new AgentApiException(0, "That file is over the 100 MB limit.");
+
+            HttpWebRequest request = CreateRequest(
+                "POST",
+                "/api/agent/sessions/" + sessionId.ToString(CultureInfo.InvariantCulture) + "/transfers",
+                300000);
+            request.ContentType = "application/octet-stream";
+            request.Headers["X-File-Name"] = Uri.EscapeDataString(info.Name);
+            request.Headers["X-File-Type"] = "application/octet-stream";
+            request.ContentLength = info.Length;
+            using (Stream stream = request.GetRequestStream())
+            using (FileStream input = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                input.CopyTo(stream);
+            }
+            Send(request, null, null);
         }
 
         public void Stop(long sessionId)

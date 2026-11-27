@@ -17,6 +17,9 @@ const pointers = new Map();
 const inputBlocked = new Map();
 // Paired devices that should re-detect their displays on the next poll.
 const monitorRequests = new Set();
+// Active sessions whose agent must re-read the session record now (for example
+// after the technician switched to another display).
+const sessionSyncs = new Set();
 
 export function setFrame(sessionId, buffer, meta = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_FRAME_BYTES) {
@@ -76,6 +79,19 @@ export function requestMonitors(deviceId) {
 /** True once, so a detection request is delivered exactly one time. */
 export function takeMonitorRequest(deviceId) {
   return monitorRequests.delete(deviceId);
+}
+
+/**
+ * Wakes a session's agent immediately so it re-reads the session record. The
+ * long poll otherwise stays open for its full wait, which made a mid-session
+ * monitor switch take up to 20 seconds to appear.
+ */
+export function requestSessionSync(sessionId) {
+  if (sessionId) sessionSyncs.add(sessionId);
+}
+
+export function takeSessionSync(sessionId) {
+  return sessionSyncs.delete(sessionId);
 }
 
 export function getFrame(sessionId) {

@@ -97,9 +97,16 @@ The device token is stored in `%APPDATA%\SupportIQ\agent.json`. Diagnostics go t
 - A red **Stop sharing** bar stays at the top of the customer's screen. It, the
   portal's Stop button, and the Ctrl+Alt+Del-secured desktop all disconnect
   immediately. Ending a session clears the frame and command queues.
+- **File transfer** works both ways during a session. The technician sends a
+  file from the viewer; the agent collects it and saves it to
+  `Downloads\SupportIQ`, then reports delivery. The customer picks a file with
+  **Send file…** on the red bar and the technician downloads it from the viewer.
+  Files are limited to 100 MB and are stored under `data/transfers` on the
+  server.
 
 Frames and input are transient: they live in API process memory and are dropped
-when the session ends. They are never written to the database or disk.
+when the session ends. They are never written to the database or disk (session
+files are the exception and are stored as described above).
 
 ## Limitations
 

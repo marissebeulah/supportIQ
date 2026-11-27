@@ -3,8 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import { hashPassword, rateLimit, requireAuth } from "../auth.js";
-import { db, nowIso } from "../db.js";
+import { TRANSFERS_DIR, db, nowIso } from "../db.js";
 import { publish } from "../realtime.js";
+import {
+  MAX_TRANSFER_BYTES,
+  listPendingTransfers,
+  markDelivered,
+  recordTransfer,
+  safeFilename,
+  serializeTransfer,
+  storedNameFor,
+  transferPath,
+} from "../transfers.js";
 import {
   ACTIVE_TTL_MS,
   PAIRING_TTL_MS,
@@ -29,6 +39,7 @@ import {
   setInputBlocked,
   takeInput,
   takeMonitorRequest,
+  takeSessionSync,
   waitForUser,
 } from "../remote-hub.js";
 
@@ -41,7 +52,7 @@ const AGENT_SETUP_EXE = path.resolve(
   "build",
   "SupportIQ-Agent-Setup.exe",
 );
-export const AGENT_VERSION = "1.0.9";
+export const AGENT_VERSION = "1.0.11";
 let buildCache = { mtimeMs: 0, size: 0, sha256: null };
 
 /** Current agent build metadata; the hash lets the installed agent self-update. */
@@ -376,15 +387,31 @@ function buildPoll(agent, sessionId, fallbackServerUrl) {
     session && session.status === "active" && session.agent_device_id === agent.id
       ? takeInput(session.id)
       : [];
+  // Files a technician sent to this PC. The agent downloads each one, saves it
+  // under Downloads\SupportIQ, and then acknowledges delivery.
+  const transfers =
+    session && session.status === "active" && session.agent_device_id === agent.id
+      ? listPendingTransfers(session.id).map((row) => ({
+          id: row.id,
+          filename: row.filename,
+          size: row.size,
+          mime: row.mime,
+          createdAt: row.created_at,
+        }))
+      : [];
   return {
     device: publicDevice(agent),
     sessions: rows.map(serializeSession),
     session: serializeSession(session),
     commands,
+    transfers,
     // The agent stores this so it can reconnect if the host's IP changes.
     fallbackServerUrl: fallbackServerUrl ?? null,
     // Remote setup asked for a fresh display list.
     detectMonitors: takeMonitorRequest(agent.id),
+    // The technician changed something (for example the shared display) and
+    // the agent should re-read the session now instead of its next tick.
+    sessionChanged: session ? takeSessionSync(session.id) : false,
     serverTime: nowIso(),
   };
 }
@@ -400,7 +427,9 @@ function buildPoll(agent, sessionId, fallbackServerUrl) {
  */
 function pollHasWork(payload, trackedSessionId) {
   if (payload.detectMonitors) return true;
+  if (payload.sessionChanged) return true;
   if (payload.commands.length > 0) return true;
+  if (payload.transfers.length > 0) return true;
   // Tell the agent immediately when its session ends or changes state.
   if (payload.session && payload.session.status !== "active") return true;
   return payload.sessions.some((session) => session.id !== trackedSessionId);
@@ -555,6 +584,125 @@ router.post("/sessions/:id/stop", requireAgent, (req, res) => {
     reason: "stopped_by_customer",
   });
   return res.json({ remoteSession: serializeSession(row) });
+});
+
+/* ------------------------------------------------------- Session file transfer */
+
+/** The active session this device is sharing, or null when it can't receive files. */
+function activeSessionForAgent(req) {
+  const sessionId = parseId(req.params.id);
+  if (!sessionId) return null;
+  const session = getSessionRow(sessionId);
+  if (!session) return null;
+  if (session.customer_id !== req.agent.user_id) return null;
+  if (session.agent_device_id !== req.agent.id) return null;
+  if (session.status !== "active") return null;
+  return session;
+}
+
+/**
+ * Reads a raw upload body and turns an oversize payload into a normal 400
+ * instead of the generic 500 the global handler would produce.
+ */
+function rawBody(limit) {
+  const parse = express.raw({ type: () => true, limit });
+  return (req, res, next) =>
+    parse(req, res, (error) => {
+      if (!error) return next();
+      const tooLarge = error.type === "entity.too.large" || error.status === 413;
+      return fail(res, 400, tooLarge ? "That file is over the 100 MB limit." : "The file couldn't be read.");
+    });
+}
+
+/**
+ * Sends one file from the customer's PC to the technician. The agent posts the
+ * bytes directly and names the file in headers, which avoids building a
+ * multipart body in .NET Framework.
+ */
+router.post("/sessions/:id/transfers", requireAgent, rawBody(MAX_TRANSFER_BYTES), (req, res) => {
+    const session = activeSessionForAgent(req);
+    if (!session) return fail(res, 409, "This remote session isn't active.");
+
+    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (body.length === 0) return fail(res, 400, "The file was empty.");
+    if (body.length > MAX_TRANSFER_BYTES) return fail(res, 400, "That file is over the 100 MB limit.");
+
+    const rawName = String(req.headers["x-file-name"] || "").trim();
+    let filename = "";
+    try {
+      filename = decodeURIComponent(rawName);
+    } catch {
+      filename = rawName;
+    }
+    filename = safeFilename(filename || "file-from-customer");
+
+    const mime = String(req.headers["x-file-type"] || "").trim().slice(0, 120) || "application/octet-stream";
+    const storedName = storedNameFor(filename);
+    const filePath = path.join(TRANSFERS_DIR, storedName);
+
+    try {
+      fs.writeFileSync(filePath, body);
+    } catch {
+      return fail(res, 500, "The file couldn't be stored on the server.");
+    }
+
+    const transfer = recordTransfer({
+      session,
+      direction: "to_technician",
+      senderId: req.agent.user_id,
+      filename,
+      storedName,
+      mime,
+      size: body.length,
+    });
+
+    publish("remote:transfer", { sessionId: session.id, transfer: serializeTransfer(transfer) }, audience(session));
+    notifyUser(session.requested_by);
+    return res.status(201).json({ transfer: serializeTransfer(transfer) });
+});
+
+/** Streams one pending technician-to-customer file to the agent. */
+router.get("/transfers/:id/file", requireAgent, (req, res) => {
+  const transferId = parseId(req.params.id);
+  const row = transferId ? db.prepare("SELECT * FROM session_transfers WHERE id = ?").get(transferId) : null;
+  if (!row) return fail(res, 404, "File not found.");
+
+  const session = getSessionRow(row.remote_session_id);
+  if (
+    !session ||
+    session.customer_id !== req.agent.user_id ||
+    session.agent_device_id !== req.agent.id ||
+    session.status !== "active"
+  ) {
+    return fail(res, 403, "This file isn't for this computer.");
+  }
+  if (row.direction !== "to_customer") return fail(res, 404, "File not found.");
+
+  const filePath = transferPath(row);
+  if (!fs.existsSync(filePath)) return fail(res, 404, "That file is no longer available.");
+
+  res.setHeader("Content-Type", "application/octet-stream");
+  res.setHeader("Content-Length", String(row.size));
+  res.setHeader("X-File-Name", encodeURIComponent(row.filename));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  return res.sendFile(filePath);
+});
+
+/** Confirms the agent saved the file, so the technician sees "Delivered". */
+router.post("/transfers/:id/delivered", requireAgent, (req, res) => {
+  const transferId = parseId(req.params.id);
+  const row = transferId ? db.prepare("SELECT * FROM session_transfers WHERE id = ?").get(transferId) : null;
+  if (!row) return fail(res, 404, "File not found.");
+
+  const session = getSessionRow(row.remote_session_id);
+  if (!session || session.customer_id !== req.agent.user_id) {
+    return fail(res, 403, "This file isn't for this computer.");
+  }
+
+  const updated = markDelivered(row.id);
+  publish("remote:transfer", { sessionId: row.remote_session_id, transfer: serializeTransfer(updated) }, audience(session));
+  return res.json({ transfer: serializeTransfer(updated) });
 });
 
 /* -------------------------------------------------------------- Agent build */

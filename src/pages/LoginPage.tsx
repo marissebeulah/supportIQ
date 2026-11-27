@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-import { ArrowRight, Check, Headset, LoaderCircle, Lock, MessagesSquare, ShieldCheck, Sparkles, Users } from "lucide-react";
+import { ArrowRight, Check, Download, Headset, LoaderCircle, Lock, MessagesSquare, ShieldCheck, Smartphone, Sparkles, Users } from "lucide-react";
 import { useAuth, homeForRole } from "../lib/auth";
 import { api, errorMessage } from "../lib/api";
 import { Button, ErrorNote } from "../components/ui";
@@ -324,6 +324,17 @@ export default function LoginPage() {
             </div>
             <p className="demo-hint">Pick a role to fill the form, then sign in to see that portal.</p>
           </div>
+
+          <a className="android-download" href="/download/android" download>
+            <span className="android-download-icon" aria-hidden="true">
+              <Smartphone size={17} strokeWidth={2} />
+            </span>
+            <span className="android-download-text">
+              <strong>Get the Android app</strong>
+              <span>Raise and follow requests from your phone — APK download</span>
+            </span>
+            <Download className="android-download-arrow" size={15} strokeWidth={2.2} aria-hidden="true" />
+          </a>
 
           <p className="login-legal">
             All customer and IT communication happens inside SupportIQ. Sessions are private to this workspace.

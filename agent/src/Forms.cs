@@ -40,6 +40,10 @@ namespace SupportIQ
         private volatile bool _privacyActive;
         // Display this session shares; -1 means the primary screen.
         private volatile int _monitorIndex = -1;
+        // Transfers already being collected, so a slow download is not started
+        // twice while the API still lists it as pending.
+        private readonly HashSet<long> _collectingTransfers = new HashSet<long>();
+        private readonly object _transferLock = new object();
 
         private Panel _pairPanel;
         private Panel _pairedPanel;
@@ -651,6 +655,13 @@ namespace SupportIQ
                             {
                                 _monitorIndex = monitorIndex;
                                 ScreenInjector.SetMonitor(monitorIndex);
+                                // The customer's controls must follow the screen
+                                // being shared, not stay on the old display.
+                                Ui(delegate
+                                {
+                                    if (_bar != null) _bar.PositionAtTop(monitorIndex);
+                                    if (_privacy != null) _privacy.Reposition(monitorIndex);
+                                });
                             }
                             ScreenInjector.Apply(poll.Commands);
                             bool privacy = Json.GetBool(current, "privacyMode");
@@ -705,6 +716,11 @@ namespace SupportIQ
                             string message = error.Message;
                             Ui(delegate { SetStatus("Couldn't join the session: " + message, false); });
                         }
+                    }
+
+                    if (active != 0 && poll.Transfers.Count > 0)
+                    {
+                        ProcessTransfers(poll.Transfers);
                     }
 
                     if (Interlocked.Read(ref _activeSessionId) == 0)
@@ -878,9 +894,169 @@ namespace SupportIQ
                 _bar.Close();
                 _bar = null;
             }
-            _bar = new ActiveBarForm(requester, StopSession);
+            _bar = new ActiveBarForm(requester, StopSession, SendFileToTechnician);
             _bar.Show();
             _bar.PositionAtTop(_monitorIndex);
+        }
+
+        /* ---------------------------------------------------- File transfer */
+
+        /// <summary>Downloads every file IT sent, in the background so input keeps flowing.</summary>
+        private void ProcessTransfers(List<Dictionary<string, object>> transfers)
+        {
+            foreach (Dictionary<string, object> item in transfers)
+            {
+                long id = Json.GetLong(item, "id");
+                if (id <= 0) continue;
+                lock (_transferLock)
+                {
+                    if (!_collectingTransfers.Add(id)) continue;
+                }
+                string filename = Json.GetString(item, "filename") ?? "file";
+                Thread worker = new Thread(new ThreadStart(delegate { CollectTransfer(id, filename); }));
+                worker.IsBackground = true;
+                worker.Start();
+            }
+        }
+
+        private void CollectTransfer(long id, string filename)
+        {
+            try
+            {
+                string folder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "Downloads",
+                    "SupportIQ");
+                Directory.CreateDirectory(folder);
+                string destination = UniqueTransferPath(folder, filename);
+                _api.DownloadTransfer(id, destination);
+                _api.ConfirmTransfer(id);
+                Log.Write("Saved transfer " + id + " to " + destination);
+                string savedName = Path.GetFileName(destination);
+                Ui(delegate
+                {
+                    if (_tray != null)
+                    {
+                        _tray.ShowBalloonTip(
+                            5000,
+                            "File from IT support",
+                            savedName + " was saved to Downloads\\SupportIQ.",
+                            ToolTipIcon.Info);
+                    }
+                });
+            }
+            catch (AgentApiException error)
+            {
+                Log.Write("Transfer " + id + " failed: " + error.Status + " " + error.Message);
+            }
+            catch (Exception error)
+            {
+                Log.Write("Transfer " + id + " failed: " + error.Message);
+            }
+            finally
+            {
+                lock (_transferLock) { _collectingTransfers.Remove(id); }
+            }
+        }
+
+        /// <summary>Keeps an existing download instead of overwriting it.</summary>
+        private static string UniqueTransferPath(string folder, string filename)
+        {
+            string safe = filename ?? "file";
+            foreach (char invalid in Path.GetInvalidFileNameChars()) safe = safe.Replace(invalid, '_');
+            safe = safe.Trim();
+            // A name like ".." would otherwise escape the download folder.
+            if (safe.Length == 0 || safe == "." || safe == "..") safe = "file";
+
+            string candidate = Path.Combine(folder, safe);
+            if (!File.Exists(candidate)) return candidate;
+            string name = Path.GetFileNameWithoutExtension(safe);
+            string extension = Path.GetExtension(safe);
+            for (int index = 2; index < 1000; index++)
+            {
+                candidate = Path.Combine(folder, name + " (" + index + ")" + extension);
+                if (!File.Exists(candidate)) return candidate;
+            }
+            return Path.Combine(folder, Guid.NewGuid().ToString("N") + extension);
+        }
+
+        /// <summary>The bar, or this window once the session has closed underneath it.</summary>
+        private IWin32Window DialogOwner()
+        {
+            return _bar != null && !_bar.IsDisposed ? (IWin32Window)_bar : this;
+        }
+
+        /// <summary>File picker behind the red bar's Send file button.</summary>
+        private void SendFileToTechnician()
+        {
+            long id = Interlocked.Read(ref _activeSessionId);
+            if (id == 0) return;
+
+            string path;
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "Send a file to IT support";
+                dialog.CheckFileExists = true;
+                dialog.Multiselect = false;
+                if (dialog.ShowDialog(DialogOwner()) != DialogResult.OK) return;
+                path = dialog.FileName;
+            }
+
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                if (info.Length == 0)
+                {
+                    MessageBox.Show(DialogOwner(), "That file is empty.", "File not sent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (info.Length > AgentApi.MaxTransferBytes)
+                {
+                    MessageBox.Show(DialogOwner(), "That file is over the 100 MB limit.", "File not sent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                Log.Write("Could not read the chosen file: " + error.Message);
+                return;
+            }
+
+            AgentApi api = _api;
+            Thread worker = new Thread(new ThreadStart(delegate
+            {
+                try
+                {
+                    if (api != null) api.SendTransfer(id, path);
+                    string name = Path.GetFileName(path);
+                    Ui(delegate
+                    {
+                        Log.Write("Customer sent " + name);
+                        MessageBox.Show(
+                            DialogOwner(),
+                            name + " was sent to IT support.",
+                            "File sent",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    });
+                }
+                catch (Exception error)
+                {
+                    string message = error.Message;
+                    Log.Write("Sending file failed: " + message);
+                    Ui(delegate
+                    {
+                        MessageBox.Show(
+                            DialogOwner(),
+                            "The file couldn't be sent. " + message,
+                            "File not sent",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                    });
+                }
+            }));
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         /// <summary>
@@ -1437,14 +1613,14 @@ namespace SupportIQ
     {
         private readonly Action _onStop;
 
-        public ActiveBarForm(string requester, Action onStop)
+        public ActiveBarForm(string requester, Action onStop, Action onSendFile)
         {
             _onStop = onStop;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(640, 58);
+            Size = new Size(780, 58);
             BackColor = Color.FromArgb(153, 27, 27);
             Font = new Font("Segoe UI", 9F);
 
@@ -1455,6 +1631,19 @@ namespace SupportIQ
             label.AutoSize = true;
             label.Location = new Point(18, 19);
             Controls.Add(label);
+
+            // Lets the customer hand a file to the technician without leaving
+            // the session.
+            Button send = new Button();
+            send.Text = "Send file…";
+            send.Location = new Point(Size.Width - 282, 12);
+            send.Size = new Size(124, 34);
+            send.FlatStyle = FlatStyle.Flat;
+            send.FlatAppearance.BorderSize = 0;
+            send.BackColor = Color.FromArgb(185, 28, 28);
+            send.ForeColor = Color.White;
+            send.Click += delegate { if (onSendFile != null) onSendFile(); };
+            Controls.Add(send);
 
             Button stop = new Button();
             stop.Text = "Stop sharing";

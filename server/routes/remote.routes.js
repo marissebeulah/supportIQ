@@ -9,6 +9,7 @@ import {
   notifyUser,
   queueInput,
   requestMonitors,
+  requestSessionSync,
   setPointer,
   waitForFrame,
 } from "../remote-hub.js";
@@ -426,6 +427,46 @@ router.post("/remote-sessions/:id/end", (req, res) => {
 });
 
 /**
+ * Switches a live session to another display on the same PC. The agent follows
+ * the new index on its next poll and starts capturing that monitor, so IT can
+ * move between screens without ending the session.
+ */
+router.post("/remote-sessions/:id/monitor", (req, res) => {
+  const session = loadSession(req, res);
+  if (!session) return;
+  if (!canControl(session, req.user)) {
+    return fail(res, 403, "Only the assigned technician can change the display.");
+  }
+  if (session.status !== "active") {
+    return fail(res, 409, "The remote session isn't active.");
+  }
+  if (!session.agent_device_id) {
+    return fail(res, 409, "This session isn't connected to a paired PC.");
+  }
+  const monitorIndex = parseMonitorIndex(req.body?.monitorIndex);
+  if (monitorIndex === null) return fail(res, 400, "Choose a display to share.");
+
+  const device = db
+    .prepare("SELECT monitors FROM agent_devices WHERE id = ?")
+    .get(session.agent_device_id);
+  const monitors = parseMonitors(device?.monitors);
+  if (monitors.length > 0 && !monitors.some((monitor) => monitor.index === monitorIndex)) {
+    return fail(res, 400, "That display isn't connected to this PC anymore. Scan the displays again.");
+  }
+
+  db.prepare("UPDATE remote_sessions SET monitor_index = ? WHERE id = ?").run(
+    monitorIndex,
+    session.id,
+  );
+  const row = getSessionRow(session.id);
+  const payload = serializeSession(row);
+  requestSessionSync(row.id);
+  notifyUser(row.customer_id);
+  publish("remote:monitor", { sessionId: row.id, remoteSession: payload }, audience(row));
+  return res.json({ remoteSession: payload });
+});
+
+/**
  * Privacy mode: the customer's screen is covered by the agent's animated
  * "secure session" screen while the technician keeps working on the real
  * desktop underneath. Only the technician who controls the session can toggle
@@ -447,6 +488,7 @@ router.post("/remote-sessions/:id/privacy", (req, res) => {
   );
   const row = getSessionRow(session.id);
   const payload = serializeSession(row);
+  requestSessionSync(row.id);
   notifyUser(row.customer_id);
   publish("remote:privacy", { sessionId: row.id, remoteSession: payload }, audience(row));
   return res.json({ remoteSession: payload });
