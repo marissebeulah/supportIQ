@@ -1,31 +1,37 @@
+import { Suspense, lazy } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { AppShell, type PortalKey } from "./components/AppShell";
 import { Spinner } from "./components/ui";
 import LoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
-import CustomerHomePage from "./pages/customer/HomePage";
-import CustomerAssistantPage from "./pages/customer/AssistantPage";
-import NewRequestPage from "./pages/customer/NewRequestPage";
-import CustomerRequestsPage from "./pages/customer/RequestsPage";
-import TicketDetailPage from "./pages/TicketDetailPage";
-import AgentDashboardPage from "./pages/agent/DashboardPage";
-import AgentQueuePage from "./pages/agent/QueuePage";
-import AgentReportsPage from "./pages/agent/ReportsPage";
-import ReportsAccessDeniedPage from "./pages/customer/ReportsAccessDeniedPage";
-import AdminOverviewPage from "./pages/admin/OverviewPage";
-import AdminReportsPage from "./pages/admin/ReportsPage";
-import AdminRequestsPage from "./pages/admin/RequestsPage";
-import ConversationsPage from "./pages/admin/ConversationsPage";
-import AutomationPage from "./pages/admin/AutomationPage";
-import TeamPage from "./pages/admin/TeamPage";
-import CustomersPage from "./pages/admin/CustomersPage";
-import AccountsPage from "./pages/admin/AccountsPage";
-import AdminPermissionsPage from "./pages/admin/PermissionsPage";
-import InternalMessagesPage from "./pages/InternalMessagesPage";
-import AppearancePage from "./pages/AppearancePage";
-import SystemStatusPage from "./pages/SystemStatusPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+
+// Portal pages are split into their own chunks and fetched on first visit, so a
+// customer never downloads the admin screens and the login screen stays small.
+// The auth pages above stay eager: they are the entry point for signed-out
+// visitors and a lazy chunk would flash a spinner there.
+const CustomerHomePage = lazy(() => import("./pages/customer/HomePage"));
+const CustomerAssistantPage = lazy(() => import("./pages/customer/AssistantPage"));
+const NewRequestPage = lazy(() => import("./pages/customer/NewRequestPage"));
+const CustomerRequestsPage = lazy(() => import("./pages/customer/RequestsPage"));
+const TicketDetailPage = lazy(() => import("./pages/TicketDetailPage"));
+const AgentDashboardPage = lazy(() => import("./pages/agent/DashboardPage"));
+const AgentQueuePage = lazy(() => import("./pages/agent/QueuePage"));
+const AgentReportsPage = lazy(() => import("./pages/agent/ReportsPage"));
+const ReportsAccessDeniedPage = lazy(() => import("./pages/customer/ReportsAccessDeniedPage"));
+const AdminOverviewPage = lazy(() => import("./pages/admin/OverviewPage"));
+const AdminReportsPage = lazy(() => import("./pages/admin/ReportsPage"));
+const AdminRequestsPage = lazy(() => import("./pages/admin/RequestsPage"));
+const ConversationsPage = lazy(() => import("./pages/admin/ConversationsPage"));
+const AutomationPage = lazy(() => import("./pages/admin/AutomationPage"));
+const TeamPage = lazy(() => import("./pages/admin/TeamPage"));
+const CustomersPage = lazy(() => import("./pages/admin/CustomersPage"));
+const AccountsPage = lazy(() => import("./pages/admin/AccountsPage"));
+const AdminPermissionsPage = lazy(() => import("./pages/admin/PermissionsPage"));
+const InternalMessagesPage = lazy(() => import("./pages/InternalMessagesPage"));
+const AppearancePage = lazy(() => import("./pages/AppearancePage"));
+const SystemStatusPage = lazy(() => import("./pages/SystemStatusPage"));
 
 function RequireAuth() {
   const { user, ready } = useAuth();
@@ -67,7 +73,11 @@ function DashboardRoute() {
 function PortalLayout({ portal }: { portal: PortalKey }) {
   return (
     <AppShell portal={portal}>
-      <Outlet />
+      {/* The boundary sits inside the shell so switching pages swaps only the
+          content area, and the sidebar does not disappear while a chunk loads. */}
+      <Suspense fallback={<Spinner label="Loading…" />}>
+        <Outlet />
+      </Suspense>
     </AppShell>
   );
 }
