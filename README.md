@@ -12,6 +12,7 @@
 - [Installation](#installation)
 - [Running the Application](#running-the-application)
 - [Privacy mode](#privacy-mode)
+- [Windows agent and installer](#windows-agent-and-installer)
 - [Database](#database)
 - [Troubleshooting](#troubleshooting)
 - [Available Scripts](#available-scripts)
@@ -178,6 +179,9 @@ Without `APP_BASE_URL`, the redirect URI is built from the origin used to open t
 | `npm run db:migrate` | Apply pending SQL migrations (MySQL/MariaDB only). |
 | `npm run db:reset` | Delete `data/` (database, uploads, backups); the next start recreates and seeds the database. |
 | `npm run db:seed` | Rebuild the database from the tracked dump `data/supportiq.sql`. Add `-- --force` to replace an existing database; it is backed up first. |
+| `npm run build:agent` | Compile the Windows agent (`csc.exe` from .NET Framework 4.x). Windows only. |
+| `npm run build:installer` | Build the agent and wrap it in the Inno Setup installer. Windows only, needs Inno Setup 6 or 7. |
+| `npm run install:agent` | Build, install to `%LOCALAPPDATA%\Programs\SupportIQ`, and restart the tray app on this PC. |
 
 ---
 
@@ -209,7 +213,8 @@ To use SupportIQ from another device on the same network:
 
 5. Remote desktop control uses the native **SupportIQ Agent**, not the browser
    alone. On the customer's Windows PC, open the request, click **Set up this
-   PC**, run the installer, and leave the agent in the tray. IT can then request
+   PC**, run the installer (see [Windows agent and
+   installer](#windows-agent-and-installer)), and leave the agent in the tray. IT can then request
    a session from the same request page. Phones and devices without the agent
    can be called, but cannot be remote-controlled.
 
@@ -255,6 +260,87 @@ Known limitations:
 
 A step-by-step verification list lives in
 [docs/privacy-mode-checklist.md](docs/privacy-mode-checklist.md).
+
+## Windows agent and installer
+
+The portal's **Set up this PC** button does not hand out a bare exe. It serves an
+Inno Setup build that carries the SupportIQ logo on the file and in the wizard,
+installs per user to `%LOCALAPPDATA%\Programs\SupportIQ` without admin rights,
+adds Start Menu shortcuts, shows up in **Apps & features** with its own
+uninstaller, and starts the agent already paired.
+
+```bash
+npm run build:agent      # agent/build/SupportIQ-Agent.exe
+npm run build:installer  # agent/build/SupportIQ-Agent-Setup.exe
+```
+
+`build:installer` compiles the agent first, then calls the Inno Setup compiler
+(`ISCC.exe`). It is found in the usual install folders; set `INNO_SETUP_ISCC` if
+it lives elsewhere. The version comes from `AGENT_VERSION` in
+`server/routes/agent.routes.js` and is stamped into the exe's `FileVersion` and
+the setup's version, so there is one place to bump it.
+
+Build outputs live in `agent/build/`, which is not committed: rebuild on the
+machine that serves downloads. Without the setup, the portal falls back to a
+`.cmd` downloader for development.
+
+### Pairing from the download name
+
+The server names the download
+`SupportIQ-Agent-Setup-<hex(server URL)>-<CODE>.exe`, and the installer decodes
+that name back into `--server=… --code=…` when it starts the agent
+(`ReadPairingFromName` in `agent/installer/SupportIQ-Agent.iss`). Because the
+pairing details never touch the file's contents, the bytes the customer
+downloads are exactly the bytes that were built and signed. A browser's
+`(1)` duplicate suffix is tolerated, and a name that does not decode simply
+starts the agent unpaired instead of pairing it with the wrong server.
+
+### Brand art
+
+The icon and wizard images are generated from `public/favicon.svg`:
+
+```bash
+node scripts/make-icon.mjs
+```
+
+That writes `agent/assets/supportiq.ico` (16–256 px, used by the exe, the setup
+and the shortcuts) and `wizard-large.bmp` / `wizard-small.bmp` for the setup
+wizard. Re-run it whenever the logo changes.
+
+### Code signing
+
+```bash
+SUPPORTIQ_SIGN_PFX=C:\certs\supportiq.pfx SUPPORTIQ_SIGN_PASSWORD=… npm run build:installer
+```
+
+With both variables set, `build:agent` and `build:installer` sign their output
+with Authenticode (`Set-AuthenticodeSignature`, SHA-256, timestamped by
+default). `SUPPORTIQ_SIGN_TIMESTAMP` overrides the timestamp server; an empty
+value skips timestamping. No certificate is stored in this repository.
+
+A CA-issued certificate (OV/EV or a cloud signing service) is what gives the
+download a trusted publisher and builds SmartScreen reputation; a self-signed
+certificate only proves the file was not altered, and Windows still warns. Check
+a build with:
+
+```powershell
+Get-AuthenticodeSignature agent\build\SupportIQ-Agent-Setup.exe | Format-List Status, SignerCertificate
+```
+
+CI is in `.github/workflows/ci.yml` (tests and the web build on every push and
+pull request) and `.github/workflows/release.yml` (a Windows job that builds the
+agent and installer on a `v*` tag or on demand, then attaches both to the GitHub
+release). To sign release builds, add two repository secrets:
+
+| Secret | Value |
+|--------|-------|
+| `SUPPORTIQ_SIGN_PFX_BASE64` | The `.pfx` file, base64-encoded (`[Convert]::ToBase64String([IO.File]::ReadAllBytes('supportiq.pfx'))`) |
+| `SUPPORTIQ_SIGN_PASSWORD` | The `.pfx` password |
+
+Without those secrets the workflow still builds and publishes, marks the run as
+unsigned in the log, and you can download the exes from the run's artifacts.
+With them, the job fails if the resulting installer is not `Valid`, so an
+unsigned build can never be published by accident.
 
 ## Database
 
