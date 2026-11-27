@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-agent:
+    name: Build the Windows agent and installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+
+      # The setup is compiled with Inno Setup and signed with Authenticode when
+      # a certificate is available, so the customer's download is the exact
+      # file that was signed: the portal only renames it to carry the pairing
+      # details. Without the secrets the build still runs and ships unsigned.
+      - name: Build and sign the agent and installer
+        shell: pwsh
+        env:
+          CERT_BASE64: ${{ secrets.SUPPORTIQ_SIGN_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.SUPPORTIQ_SIGN_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          if ($env:CERT_BASE64) {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_BASE64))
+            $env:SUPPORTIQ_SIGN_PFX = $pfx
+            $env:SUPPORTIQ_SIGN_PASSWORD = $env:CERT_PASSWORD
+          } else {
+            Write-Output 'SUPPORTIQ_SIGN_PFX_BASE64 is not set; the build will be unsigned.'
+          }
+
+          npm run build:installer
+          if ($LASTEXITCODE -ne 0) { throw "build:installer exited with $LASTEXITCODE" }
+
+          Get-AuthenticodeSignature 'agent/build/SupportIQ-Agent.exe', 'agent/build/SupportIQ-Agent-Setup.exe' |
+            Select-Object Path, Status, @{ n = 'Subject'; e = { $_.SignerCertificate.Subject } } |
+            Format-List
+
+          if ($env:CERT_BASE64) {
+            $setup = Get-AuthenticodeSignature 'agent/build/SupportIQ-Agent-Setup.exe'
+            if ($setup.Status -ne 'Valid') {
+              throw "The installer is not validly signed (status: $($setup.Status))."
+            }
+          }
+
+      - name: Read the agent version
+        id: version
+        shell: pwsh
+        run: |
+          $source = Get-Content 'server/routes/agent.routes.js' -Raw
+          $match = [regex]::Match($source, 'AGENT_VERSION = "([^"]+)"')
+          if (-not $match.Success) { throw 'AGENT_VERSION is missing from server/routes/agent.routes.js.' }
+          "version=$($match.Groups[1].Value)" >> $env:GITHUB_OUTPUT
+
+      - name: Store the binaries as build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: supportiq-agent-${{ steps.version.outputs.version }}
+          path: |
+            agent/build/SupportIQ-Agent.exe
+            agent/build/SupportIQ-Agent-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title "SupportIQ Agent $env:VERSION" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "Could not create release $env:TAG" }
+          }
+          gh release upload $env:TAG 'agent/build/SupportIQ-Agent.exe' 'agent/build/SupportIQ-Agent-Setup.exe' --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload assets to $env:TAG" }
