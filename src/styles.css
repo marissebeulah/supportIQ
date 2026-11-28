@@ -6890,11 +6890,131 @@ img {
   animation: call-slide-in var(--dur-base) var(--ease-out);
 }
 
+.call-panel.is-maximized {
+  inset: 20px;
+  width: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.call-panel.is-maximized .call-stage {
+  flex: 1;
+  aspect-ratio: auto;
+  min-height: 0;
+}
+
+.call-panel.is-minimized {
+  width: auto;
+  min-width: 230px;
+  max-width: min(320px, calc(100vw - 32px));
+}
+
+.call-panel.is-minimized .call-stage,
+.call-panel.is-minimized .call-controls,
+.call-panel.is-minimized .call-recording-note {
+  display: none;
+}
+
+.call-minimized {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+}
+
+.call-minimized-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.call-minimized-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+
+.call-minimized-copy strong {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.call-minimized-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.call-minimized-action {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease;
+}
+
+.call-minimized-action:hover {
+  border-color: var(--accent-line);
+}
+
+.call-minimized-action.is-end {
+  background: #b73324;
+  border-color: #b73324;
+  color: #fff;
+}
+
 .call-stage {
   position: relative;
   aspect-ratio: 16 / 10;
   background: #0c1417;
   overflow: hidden;
+}
+
+.call-window-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+}
+
+.call-window-button {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(7, 14, 17, 0.55);
+  color: #eaf3ee;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.call-window-button:hover {
+  background: rgba(7, 14, 17, 0.8);
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 .call-remote-video {
@@ -6927,7 +7047,8 @@ img {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  /* Leaves room for the window buttons pinned to the top-right corner. */
+  padding: 10px 74px 10px 12px;
   color: #f2f7f4;
   font-size: 12px;
   background: linear-gradient(180deg, rgba(5, 10, 12, 0.62), rgba(5, 10, 12, 0));
@@ -7127,6 +7248,16 @@ img {
     right: 12px;
     bottom: 12px;
     width: auto;
+  }
+
+  .call-panel.is-maximized {
+    inset: 12px;
+  }
+
+  .call-panel.is-minimized {
+    left: auto;
+    width: auto;
+    max-width: calc(100vw - 24px);
   }
 }
 

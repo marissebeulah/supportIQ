@@ -10,8 +10,11 @@ import {
 import {
   Circle,
   LoaderCircle,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
+  Minus,
   Phone,
   PhoneIncoming,
   PhoneOff,
@@ -1312,6 +1315,8 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
   const recordedByOther = Boolean(call?.recordingBy && call.recordingBy.id !== selfId);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  /** The floating panel can be shrunk to a status bar or blown up to a full window. */
+  const [view, setView] = useState<"normal" | "minimized" | "maximized">("normal");
 
   // Remote audio plays through its own element for both voice and video calls.
   // Without it a voice call has no media element at all, so nobody hears anything.
@@ -1446,11 +1451,48 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
 
   return (
     <div
-      className={`call-panel ${showVideoStage ? "is-video" : "is-audio"}`}
+      className={[
+        "call-panel",
+        showVideoStage ? "is-video" : "is-audio",
+        view === "minimized" ? "is-minimized" : "",
+        view === "maximized" ? "is-maximized" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       role="dialog"
       aria-label="Active call"
     >
       <audio ref={remoteAudioRef} className="call-audio" autoPlay playsInline />
+      {view === "minimized" ? (
+        <div className="call-minimized">
+          <span className="call-minimized-icon">{micOn ? <Phone size={15} /> : <MicOff size={15} />}</span>
+          <div className="call-minimized-copy">
+            <strong>{other?.name ?? "SupportIQ call"}</strong>
+            <span className="call-minimized-status">
+              {call?.recordingBy ? <span className="call-recording-dot" aria-hidden="true" /> : null}
+              {active ? formatDuration(duration) : statusText}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="call-minimized-action"
+            onClick={() => setView("normal")}
+            title="Restore call window"
+            aria-label="Restore call window"
+          >
+            <Maximize2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="call-minimized-action is-end"
+            onClick={() => void endCall()}
+            title="End call"
+            aria-label="End call"
+          >
+            <PhoneOff size={15} />
+          </button>
+        </div>
+      ) : null}
       {call?.recordingBy ? (
         <div className="call-recording-note" role="status">
           <span className="call-recording-dot" />
@@ -1461,6 +1503,26 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
         </div>
       ) : null}
       <div className="call-stage">
+        <div className="call-window-actions">
+          <button
+            type="button"
+            className="call-window-button"
+            onClick={() => setView(view === "maximized" ? "normal" : "maximized")}
+            title={view === "maximized" ? "Exit full window" : "Expand call window"}
+            aria-label={view === "maximized" ? "Exit full window" : "Expand call window"}
+          >
+            {view === "maximized" ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+          <button
+            type="button"
+            className="call-window-button"
+            onClick={() => setView("minimized")}
+            title="Minimize call"
+            aria-label="Minimize call"
+          >
+            <Minus size={14} />
+          </button>
+        </div>
         {showRemoteVideo && remoteStream ? (
           <CallVideo stream={remoteStream} muted className="call-remote-video" />
         ) : (
