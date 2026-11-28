@@ -1281,6 +1281,74 @@ function useElapsedSeconds(startedAt: string | null): number {
   return seconds;
 }
 
+/**
+ * Rings without shipping audio files: two sine tones (440 + 480 Hz, the sound a
+ * fixed line makes) are gated into bursts. An incoming call gets a louder,
+ * faster ring; an outgoing call gets the quieter ringback the caller hears
+ * while the other side is still ringing.
+ */
+function useCallRingtone(phase: CallPhase) {
+  useEffect(() => {
+    const incoming = phase === "incoming";
+    const ringback = phase === "outgoing" || phase === "connecting";
+    if (!incoming && !ringback) return;
+
+    const AudioCtor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+
+    let context: AudioContext;
+    try {
+      context = new AudioCtor();
+    } catch {
+      return;
+    }
+
+    const master = context.createGain();
+    master.gain.value = incoming ? 0.16 : 0.09;
+    master.connect(context.destination);
+
+    const onMs = incoming ? 1000 : 1400;
+    const offMs = incoming ? 2200 : 3200;
+
+    let stopped = false;
+    const burst = () => {
+      if (stopped) return;
+      const now = context.currentTime;
+      const length = onMs / 1000;
+      // Ramp the edges so the tone starts and stops without a click.
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(1, now + 0.04);
+      gain.gain.setValueAtTime(1, now + length - 0.06);
+      gain.gain.linearRampToValueAtTime(0, now + length);
+      gain.connect(master);
+      for (const frequency of [440, 480]) {
+        const osc = context.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = frequency;
+        osc.connect(gain);
+        osc.start(now);
+        osc.stop(now + length + 0.02);
+      }
+    };
+
+    // Browsers keep audio silent until the page has had a user gesture. There
+    // has always been one by the time a call rings, so just ask and ignore a
+    // refusal rather than showing an error for a sound.
+    void context.resume().catch(() => undefined);
+    burst();
+    const timer = window.setInterval(burst, onMs + offMs);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      void context.close().catch(() => undefined);
+    };
+  }, [phase]);
+}
+
 function CallOverlay({ selfId }: { selfId: number | null }) {
   const {
     phase,
@@ -1309,6 +1377,7 @@ function CallOverlay({ selfId }: { selfId: number | null }) {
   } = useCall();
 
   const active = phase === "active";
+  useCallRingtone(phase);
   const duration = useCallDuration(call, active);
   const recordingSeconds = useElapsedSeconds(call?.recordingStartedAt ?? null);
   const other = call ? (call.caller.id === selfId ? call.callee : call.caller) : null;
